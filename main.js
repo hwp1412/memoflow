@@ -3971,6 +3971,22 @@ class IncrementalReadingPlugin extends Plugin {
     this.directQueueNavigationDepth++;
     this.directQueueNavigation = true;
     try {
+      const fm = getFm(this.app, file);
+      // A PDF source is read in Obsidian's native PDF viewer; the Markdown note
+      // is only its metadata/reading-notes shell. Opening the .md here made
+      // "开始学习" show a markdown document instead of the PDF itself.
+      const pdfFile = type === 'source' && typeof this._pdfFileForSource === 'function'
+        ? this._pdfFileForSource(fm)
+        : null;
+      if (pdfFile) {
+        const leaf = this.app.workspace.getLeaf(false);
+        await leaf.openFile(pdfFile);
+        const page = Number(fm?.read_point) || (Number(readPointLine) > 0 ? Number(readPointLine) : null);
+        if (page && typeof leaf.setEphemeralState === 'function') {
+          try { leaf.setEphemeralState({ page }); } catch (error) { /* native viewer may ignore */ }
+        }
+        return;
+      }
       await this.app.workspace.getLeaf(false).openFile(file);
       window.setTimeout(() => {
         if (this.app.workspace.getActiveFile()?.path !== file.path) return;
@@ -4050,7 +4066,13 @@ class IncrementalReadingPlugin extends Plugin {
   // ---- End Session (A-Factor topics; cards delegate to Spaced Repetition) -
 
   async endSession() {
-    const active = this.app.workspace.getActiveFile();
+    let active = this.app.workspace.getActiveFile();
+    // Grading straight from Obsidian's native PDF viewer resolves back to its
+    // linked source note.
+    if (active && active.extension === 'pdf' && typeof this._findSourceForPdf === 'function') {
+      const source = this._findSourceForPdf(active);
+      if (source && source.tfile) active = source.tfile;
+    }
     if (!active || active.extension !== 'md') {
       notifyUser('Open an incremental reading source or extract first.');
       return;
@@ -5584,10 +5606,22 @@ class IncrementalReadingPlugin extends Plugin {
     // needs the user-configured display date. `today` may arrive in display
     // format from endSession (real-Obsidian E2E caught this for DD-MM-YYYY).
     const unifiedToday = this._mfUs1IsoTodayFrom(today);
-    return this._mfUs1RunLegacy(
+    const result = await this._mfUs1RunLegacy(
       this._mfUs1EventDescriptor('ADVANCED', file, fm, unifiedToday),
       () => this._gradeTopicLegacy(file, fm, today)
     );
+    // Reading progress is metadata, not scheduling: in Unified mode the
+    // ADVANCED event does not touch read_point, so capture the current native
+    // PDF page here after a successful grade.
+    if (result && fm && fm.type === 'source' && (fm.pdf_path || fm.pdf_vault_path || fm.sioyek_path)) {
+      try {
+        const page = typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(file) : null;
+        if (Number(page) > 0 && Number(page) !== Number(fm.read_point)) {
+          await this.app.fileManager.processFrontMatter(file, fmw => { fmw.read_point = Number(page); });
+        }
+      } catch (error) { console.error('[MemoFlow] could not persist PDF read_point', error); }
+    }
+    return result;
   }
 
   async _gradeTopicLegacy(file, fm, today) {
@@ -5598,7 +5632,14 @@ class IncrementalReadingPlugin extends Plugin {
     const isVideo = fm.type === 'source'
       && (fm.source_type === 'youtube' || fm.source_type === 'video' || fm.read_point_seconds != null);
     if (fm.type === 'source' && fm.read_point != null && !isVideo) {
-      const rp = await askText(this.app, 'Page you stopped at', String(fm.read_point));
+      // Default to the page currently visible in Obsidian's native PDF viewer so
+      // grading a PDF writes the real reading point back.
+      let defaultPage = String(fm.read_point);
+      try {
+        const pdfPage = typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(file) : null;
+        if (Number(pdfPage) > 0) defaultPage = String(Number(pdfPage));
+      } catch (error) { /* no native PDF view open */ }
+      const rp = await askText(this.app, 'Page you stopped at', defaultPage);
       if (rp === null) return;
       if (!/^[1-9]\d*$/.test(rp.trim())) { notifyUser('Enter a positive whole page number.'); return; }
       newReadPoint = Number(rp);

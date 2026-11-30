@@ -38,7 +38,8 @@ test('grading coalesces session persistence and writes topic scheduling once', (
   assert.match(consume, /this\._scheduleSessionSave\(\)/);
   assert.match(consume, /if \(!background\) return this\.saveSettings\(\)/);
   assert.doesNotMatch(consume, /processFrontMatter|dashboardPath/);
-  assert.equal((grade.match(/processFrontMatter\(file/g) || []).length, 1);
+  // One scheduling write plus the native-PDF read_point progress write.
+  assert.equal((grade.match(/processFrontMatter\(file/g) || []).length, 2);
   assert.doesNotMatch(grade, /await this\.app\.vault\.append\(logFile/);
 });
 
