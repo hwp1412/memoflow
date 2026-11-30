@@ -3971,6 +3971,22 @@ class IncrementalReadingPlugin extends Plugin {
     this.directQueueNavigationDepth++;
     this.directQueueNavigation = true;
     try {
+      const fm = getFm(this.app, file);
+      // A PDF source is read in Obsidian's native PDF viewer; the Markdown note
+      // is only its metadata/reading-notes shell. Opening the .md here made
+      // "开始学习" show a markdown document instead of the PDF itself.
+      const pdfFile = type === 'source' && typeof this._pdfFileForSource === 'function'
+        ? this._pdfFileForSource(fm)
+        : null;
+      if (pdfFile) {
+        const leaf = this.app.workspace.getLeaf(false);
+        await leaf.openFile(pdfFile);
+        const page = Number(fm?.read_point) || (Number(readPointLine) > 0 ? Number(readPointLine) : null);
+        if (page && typeof leaf.setEphemeralState === 'function') {
+          try { leaf.setEphemeralState({ page }); } catch (error) { /* native viewer may ignore */ }
+        }
+        return;
+      }
       await this.app.workspace.getLeaf(false).openFile(file);
       window.setTimeout(() => {
         if (this.app.workspace.getActiveFile()?.path !== file.path) return;
