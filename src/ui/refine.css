@@ -6,6 +6,38 @@
 .modal.mf-refine-restore-host {
   width: min(900px, 94vw);
   max-height: 90vh;
+  --mf-rf-surface: #ffffff;
+  --mf-rf-surface-2: #f6f8fa;
+  --mf-rf-ink: #333333;
+  --mf-rf-muted: #656d76;
+  --mf-rf-line: #d0d7de;
+  --mf-rf-accent: #4183c4;
+  --mf-rf-amber: #bf8700;
+  --mf-rf-coral: #cf222e;
+  --mf-rf-green: #1a7f37;
+  --mf-rf-on-amber: #ffffff;
+  background: var(--mf-rf-surface);
+  color: var(--mf-rf-ink);
+}
+
+.theme-dark .modal.mf-refine-modal-host,
+.theme-dark .modal.mf-refine-history-host,
+.theme-dark .modal.mf-refine-restore-host {
+  --mf-rf-surface: #24292e;
+  --mf-rf-surface-2: #2b3137;
+  --mf-rf-ink: #e6edf3;
+  --mf-rf-muted: #8b949e;
+  --mf-rf-line: rgba(240, 246, 252, 0.16);
+  --mf-rf-accent: #58a6ff;
+  --mf-rf-amber: #d29922;
+  --mf-rf-coral: #f85149;
+  --mf-rf-green: #3fb950;
+  --mf-rf-on-amber: #1f2428;
+}
+
+body.mf-theme-paper-ink .modal.mf-refine-modal-host,
+body.mf-theme-paper-ink .modal.mf-refine-history-host,
+body.mf-theme-paper-ink .modal.mf-refine-restore-host {
   --mf-rf-surface: #fbf8f1;
   --mf-rf-surface-2: #f0ebdd;
   --mf-rf-ink: #2a251d;
@@ -15,13 +47,12 @@
   --mf-rf-amber: #c98f2e;
   --mf-rf-coral: #b8563f;
   --mf-rf-green: #4e7357;
-  background: var(--mf-rf-surface);
-  color: var(--mf-rf-ink);
+  --mf-rf-on-amber: #2a251d;
 }
 
-.theme-dark .modal.mf-refine-modal-host,
-.theme-dark .modal.mf-refine-history-host,
-.theme-dark .modal.mf-refine-restore-host {
+body.mf-theme-paper-ink.theme-dark .modal.mf-refine-modal-host,
+body.mf-theme-paper-ink.theme-dark .modal.mf-refine-history-host,
+body.mf-theme-paper-ink.theme-dark .modal.mf-refine-restore-host {
   --mf-rf-surface: #1f1d19;
   --mf-rf-surface-2: #26231d;
   --mf-rf-ink: #ede6d6;
@@ -31,6 +62,7 @@
   --mf-rf-amber: #e3b968;
   --mf-rf-coral: #e0876e;
   --mf-rf-green: #93be9c;
+  --mf-rf-on-amber: #2a251d;
 }
 
 .mf-refine-modal {
@@ -114,7 +146,7 @@
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--mf-rf-line);
-  border-radius: 12px;
+  border-radius: 6px;
   background: var(--mf-rf-surface);
 }
 
@@ -347,9 +379,9 @@
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--mf-rf-amber);
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--mf-rf-amber);
-  color: #2a251d;
+  color: var(--mf-rf-on-amber);
   font-family: var(--font-interface);
   font-size: 10.5px;
   font-weight: 700;
@@ -432,7 +464,7 @@
 .mf-refine-restore-actions button.mod-warning {
   border-color: var(--mf-rf-amber);
   background: var(--mf-rf-amber);
-  color: #2a251d;
+  color: var(--mf-rf-on-amber);
   font-weight: 700;
 }
 

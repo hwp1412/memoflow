@@ -32,6 +32,7 @@ const READER_TYPES = new Set(['source', 'extract', 'card']);
 class MemoFlowPlugin extends BasePlugin {
   async onload() {
     await super.onload();
+    this.applyUiTheme();
 
     this.registerView(VIEW_TYPE, leaf => new MemoFlowDashboardView(leaf, this));
     this.registerView(REVIEW_VIEW_TYPE, leaf => new MemoFlowReviewView(leaf, this));
@@ -206,7 +207,20 @@ class MemoFlowPlugin extends BasePlugin {
     ]);
   }
 
+  applyUiTheme(theme = this.settings?.misc?.ui_theme) {
+    const resolved = theme === 'paper-ink' ? 'paper-ink' : 'typora-github';
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList?.toggle?.('mf-theme-paper-ink', resolved === 'paper-ink');
+      if (document.body.dataset) document.body.dataset.mfTheme = resolved;
+    }
+    return resolved;
+  }
+
   async onunload() {
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList?.remove?.('mf-theme-paper-ink');
+      if (document.body.dataset) delete document.body.dataset.mfTheme;
+    }
     this.app.workspace.detachLeavesOfType(REVIEW_VIEW_TYPE);
     this._closeReadingPopover?.();
     for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {

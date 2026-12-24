@@ -19,6 +19,10 @@ const DATE_LABELS = {
   'MM-DD-YYYY': 'MM-DD-YYYY（月-日-年）',
   'YYYY-MM-DD': 'YYYY-MM-DD（年-月-日）',
 };
+const UI_THEME_LABELS = {
+  'typora-github': 'Typora GitHub（默认 · 极简文档风）',
+  'paper-ink': '纸墨（经典暖纸风）',
+};
 
 function configuredDateFormat(settings) {
   return dateCore.normalizeDateFormat(settings?.misc?.date_format);
@@ -396,6 +400,21 @@ class MemoFlowSettingTab extends PluginSettingTab {
     new Setting(section).setName('通用').setHeading();
     const settings = this.plugin.settings.misc;
     const save = () => this.plugin.saveSettings();
+
+    new Setting(section)
+      .setName('界面主题')
+      .setDesc('控制学习面板、统一复习页、精简弹窗与阅读条的视觉风格，切换后立即生效。')
+      .addDropdown(dropdown => {
+        for (const [value, label] of Object.entries(UI_THEME_LABELS)) {
+          dropdown.addOption(value, label);
+        }
+        const currentTheme = settings.ui_theme === 'paper-ink' ? 'paper-ink' : 'typora-github';
+        dropdown.setValue(currentTheme).onChange(async value => {
+          settings.ui_theme = value === 'paper-ink' ? 'paper-ink' : 'typora-github';
+          await save();
+          this.plugin.applyUiTheme?.(settings.ui_theme);
+        });
+      });
 
     new Setting(section)
       .setName('日期格式')

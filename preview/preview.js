@@ -19,6 +19,7 @@ const state = {
 };
 
 document.body.classList.toggle('theme-dark', state.theme === 'dark');
+document.body.classList.toggle('mf-theme-paper-ink', params.get('ui') === 'paper-ink');
 document.body.classList.toggle('mf-preview-narrow', state.narrow);
 document.body.classList.toggle('preview-bare', params.get('bare') === '1');
 const fixedWidth = Number(params.get('w'));
