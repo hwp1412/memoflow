@@ -4,6 +4,18 @@ const dateCore = require('../../date-core.js');
 const selectors = require('./selectors.js');
 const text = require('./text.js');
 const { buildDemoModel } = require('./demo.js');
+const { createCardSchedulerRegistry } = require('../cards/index.js');
+
+function resolveActiveCardScheduler(plugin) {
+  if (!plugin) return null;
+  if (typeof plugin.getActiveCardScheduler === 'function') {
+    return plugin.getActiveCardScheduler();
+  }
+  if (typeof plugin.getCardSchedulerRegistry === 'function') {
+    return plugin.getCardSchedulerRegistry().getActive();
+  }
+  return createCardSchedulerRegistry({ plugin }).getActive();
+}
 
 function readText(plugin, file, cache) {
   if (!file || !plugin?.app?.vault?.cachedRead) return Promise.resolve('');
@@ -55,26 +67,22 @@ async function buildModel({ plugin, isMobile = false, demo = false, today: today
   const settings = (plugin && plugin.settings) || {};
   const rows = (plugin && typeof plugin.getIRRows === 'function' ? plugin.getIRRows() : []) || [];
   const counts = selectors.buildCounts(rows, today, settings);
-  const builtInFsrs = Boolean(plugin && typeof plugin.isBuiltInFsrsEnabled === 'function' && plugin.isBuiltInFsrsEnabled());
-  const srReady = builtInFsrs || Boolean(plugin && typeof plugin.isSpacedRepetitionReady === 'function' && plugin.isSpacedRepetitionReady());
+  const cardScheduler = resolveActiveCardScheduler(plugin);
+  const srReady = Boolean(cardScheduler && cardScheduler.isReady());
+  const todayIso = dateCore.formatDate(today, 'YYYY-MM-DD');
   let cardsDue = 0;
-  const dueCheck = builtInFsrs && typeof plugin._fsrsCardNoteIsDue === 'function'
-    ? row => plugin._fsrsCardNoteIsDue(row.tfile, today)
-    : (typeof plugin?._cardIsDue === 'function' ? row => plugin._cardIsDue(row.tfile, today) : null);
-  if (srReady && dueCheck) {
-    const cardRows = rows
-      .filter(row => row?.fm?.type === 'card' && selectors.isTracked(row.fm))
-      .slice(0, 500);
-    const flags = await Promise.all(cardRows.map(async row => {
-      try {
-        return await dueCheck(row);
-      } catch {
-        return false;
-      }
-    }));
-    cardsDue = flags.filter(Boolean).length;
+  let cardsDueSubCards = 0;
+  if (srReady) {
+    try {
+      const dueCards = await cardScheduler.listDueCards(todayIso, { rows });
+      cardsDueSubCards = dueCards.length;
+      cardsDue = new Set(dueCards.map(item => item.filePath).filter(Boolean)).size;
+    } catch (error) {
+      console.warn('[MemoFlow] failed to list due cards', error);
+    }
   }
   counts.cardsDue = cardsDue;
+  counts.cardsDueSubCards = cardsDueSubCards;
   // Unified: the dashboard queue must come from the authoritative projection.
   // Legacy/Shadow keep the existing selector output byte-for-byte.
   const mode = plugin && typeof plugin._mfUs1EffectiveMode === 'function'
@@ -193,6 +201,14 @@ async function buildModel({ plugin, isMobile = false, demo = false, today: today
     recent,
     demo: false,
     srReady,
+    cardScheduler: cardScheduler
+      ? {
+        id: cardScheduler.id,
+        algorithmVersion: cardScheduler.algorithmVersion,
+        ready: srReady,
+        capabilities: cardScheduler.getCapabilities(),
+      }
+      : null,
     isMobile,
     mode,
     unified: unifiedSource

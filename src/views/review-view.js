@@ -2,6 +2,7 @@
 
 const { ItemView, Notice, MarkdownRenderer, TFile } = require('obsidian');
 const { formatIntervalLabel, RATINGS } = require('../fsrs/fsrs-engine.js');
+const { createCardSchedulerRegistry, normalizeDateIso } = require('../cards/index.js');
 
 const REVIEW_VIEW_TYPE = 'memoflow-review';
 const sleep = ms => new Promise(resolve => window.setTimeout(resolve, ms));
@@ -120,6 +121,26 @@ class MemoFlowReviewView extends ItemView {
     panel.appendChild(head);
   }
 
+  _getCardScheduler() {
+    if (typeof this.plugin?.getActiveCardScheduler === 'function') {
+      return this.plugin.getActiveCardScheduler();
+    }
+    if (typeof this.plugin?.getCardSchedulerRegistry === 'function') {
+      return this.plugin.getCardSchedulerRegistry().getActive();
+    }
+    if (!this._fallbackCardRegistry && this.plugin) {
+      this._fallbackCardRegistry = createCardSchedulerRegistry({ plugin: this.plugin });
+    }
+    return this._fallbackCardRegistry?.getActive?.() || null;
+  }
+
+  _todayIso() {
+    if (typeof this.plugin?._fsrsTodayIso === 'function') {
+      return this.plugin._fsrsTodayIso(new Date());
+    }
+    return normalizeDateIso(new Date());
+  }
+
   async render() {
     const token = ++this.token;
     this.busy = false;
@@ -131,11 +152,12 @@ class MemoFlowReviewView extends ItemView {
     root.appendChild(shell);
 
     if (!this.paths.length) {
-      const useFsrs = Boolean(this.plugin?.isBuiltInFsrsEnabled?.());
+      const scheduler = this._getCardScheduler();
+      const isDirect = Boolean(scheduler?.getCapabilities?.().supportsDirectReview);
       shell.appendChild(this._emptyState(
         this.mode === 'cards' ? '今天没有到期卡片' : '今天没有可学习项',
         this.mode === 'cards'
-          ? (useFsrs ? '今天没有到期卡片。' : 'Spaced Repetition 里暂时没有到期卡片。')
+          ? (isDirect ? '今天没有到期卡片。' : 'Spaced Repetition 里暂时没有到期卡片。')
           : '先构建今日学习队列，或回到总览。',
       ));
       return;
@@ -265,8 +287,9 @@ class MemoFlowReviewView extends ItemView {
   }
 
   async _renderCard(shell, file, fm, token) {
-    if (this.plugin?.isBuiltInFsrsEnabled?.()) {
-      return this._renderFsrsCard(shell, file, fm, token);
+    const scheduler = this._getCardScheduler();
+    if (scheduler?.getCapabilities?.().supportsDirectReview) {
+      return this._renderFsrsCard(shell, file, fm, token, scheduler);
     }
     const panel = el('div', { cls: 'mf-rv-panel' });
     panel.appendChild(el('div', { cls: 'mf-rv-meta' }, [
@@ -336,7 +359,7 @@ class MemoFlowReviewView extends ItemView {
     panel.appendChild(actions);
   }
 
-  async _renderFsrsCard(shell, file, fm, token) {
+  async _renderFsrsCard(shell, file, fm, token, scheduler = this._getCardScheduler()) {
     const panel = el('div', { cls: 'mf-rv-panel' });
     panel.appendChild(el('div', { cls: 'mf-rv-meta' }, [
       el('span', { cls: 'mf-rv-type', text: 'FSRS 卡片' }),
@@ -346,9 +369,12 @@ class MemoFlowReviewView extends ItemView {
     panel.appendChild(stage);
     shell.appendChild(panel);
 
-    const dueCards = typeof this.plugin.getDueFsrsSubCards === 'function'
-      ? await this.plugin.getDueFsrsSubCards(file)
-      : [];
+    const todayIso = this._todayIso();
+    const dueCards = typeof scheduler?.getDueSubCardsForFile === 'function'
+      ? await scheduler.getDueSubCardsForFile(file, todayIso, { fm, includePreviews: true })
+      : (typeof scheduler?.listDueCards === 'function'
+        ? await scheduler.listDueCards(todayIso, { rows: [{ tfile: file, fm }], includePreviews: true })
+        : []);
     if (token !== this.token) return;
 
     if (!dueCards.length) {
@@ -401,7 +427,7 @@ class MemoFlowReviewView extends ItemView {
       await this._renderCardFace(back, card.back);
       back.hidden = false;
       this.answerShown = true;
-      stage.appendChild(this._fsrsGradeRow(file, card));
+      stage.appendChild(this._fsrsGradeRow(file, fm, card, scheduler));
       this.busy = false;
     }, { primary: true });
     actions.appendChild(reveal);
@@ -416,7 +442,7 @@ class MemoFlowReviewView extends ItemView {
     panel.appendChild(actions);
   }
 
-  _fsrsGradeRow(file, card) {
+  _fsrsGradeRow(file, fm, card, scheduler = this._getCardScheduler()) {
     const labels = [
       ['重来', RATINGS.AGAIN],
       ['较难', RATINGS.HARD],
@@ -426,7 +452,7 @@ class MemoFlowReviewView extends ItemView {
     const row = el('div', { cls: 'mf-rv-grade' });
     for (const [label, rating] of labels) {
       const preview = card.previews?.[rating];
-      const hint = preview ? formatIntervalLabel(preview.intervalDays) : '';
+      const hint = preview ? formatIntervalLabel(preview.intervalDays, preview.scheduledMinutes) : '';
       const button = el('button', { attrs: { type: 'button' } }, [
         el('strong', { text: label }),
         el('span', { text: hint }),
@@ -435,11 +461,16 @@ class MemoFlowReviewView extends ItemView {
         if (this.busy) return;
         this.busy = true;
         button.disabled = true;
-        const result = await this.plugin.gradeFsrsSubCard(file, card.cardId, rating);
+        const todayIso = this._todayIso();
+        const result = typeof scheduler?.review === 'function'
+          ? await scheduler.review(card.cardId, rating, { file, fm, dateIso: todayIso })
+          : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, todayIso);
         if (result?.isLeech) {
           new Notice('检测到顽固错题（Leech）：建议点「回溯父摘录重构」精简或拆卡。', 7000);
         }
-        const remaining = await this.plugin.getDueFsrsSubCards(file);
+        const remaining = typeof scheduler?.getDueSubCardsForFile === 'function'
+          ? await scheduler.getDueSubCardsForFile(file, todayIso, { fm, includePreviews: false })
+          : await this.plugin.getDueFsrsSubCards(file, todayIso);
         if (remaining.length > 0) {
           this.busy = false;
           await this.render();
@@ -548,8 +579,14 @@ class MemoFlowReviewView extends ItemView {
       return;
     }
     try {
-      contentManager.lastPressedOnProcessReview = 0;
-      await contentManager._processReview(response);
+      const scheduler = this._getCardScheduler();
+      const fm = this.app.metadataCache.getFileCache(file)?.frontmatter || null;
+      if (scheduler?.id === 'spaced-repetition' && typeof scheduler.review === 'function') {
+        await scheduler.review(file.path, response, { contentManager, file, fm, dateIso: this._todayIso() });
+      } else {
+        contentManager.lastPressedOnProcessReview = 0;
+        await contentManager._processReview(response);
+      }
       await sleep(80);
       const next = contentManager.reviewSequencer?.currentCard;
       if (next && next.question?.note?.file?.path === file.path) {

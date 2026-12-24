@@ -2547,6 +2547,7 @@ class IncrementalReadingPlugin extends Plugin {
       if (!isPathInIRCollection(this.settings, file.path)) return;
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(file.path);
+      this._cardSchedulerRegistry?.invalidateCache?.(file.path);
       if (getFm(this.app, file)?.type === 'card') this.duePoolCache = null;
     }));
     this.registerEvent(this.app.vault.on('create', file => {
@@ -2555,6 +2556,7 @@ class IncrementalReadingPlugin extends Plugin {
     this.registerEvent(this.app.vault.on('delete', file => {
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(file.path);
+      this._cardSchedulerRegistry?.invalidateCache?.(file.path);
       if (this.pendingSpacedRepetitionReview?.path === file.path) this.pendingSpacedRepetitionReview = null;
       if (isPathInIRCollection(this.settings, file?.path)) this._invalidateIRCollection(true);
     }));
@@ -2563,6 +2565,8 @@ class IncrementalReadingPlugin extends Plugin {
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(oldPath);
       this.cardScheduleSignatures.delete(file.path);
+      this._cardSchedulerRegistry?.invalidateCache?.(oldPath);
+      this._cardSchedulerRegistry?.invalidateCache?.(file.path);
       if (this.pendingSpacedRepetitionReview?.path === oldPath) this.pendingSpacedRepetitionReview.path = file.path;
       if (isPathInIRCollection(this.settings, oldPath)
           || isPathInIRCollection(this.settings, file?.path)) this._invalidateIRCollection(true);
@@ -3036,6 +3040,18 @@ class IncrementalReadingPlugin extends Plugin {
 
   openUserGuide() {}
 
+  getCardSchedulerRegistry() {
+    if (!this._cardSchedulerRegistry) {
+      const { createCardSchedulerRegistry } = require('./src/cards/index.js');
+      this._cardSchedulerRegistry = createCardSchedulerRegistry({ plugin: this });
+    }
+    return this._cardSchedulerRegistry;
+  }
+
+  getActiveCardScheduler() {
+    return this.getCardSchedulerRegistry().getActive();
+  }
+
   isSpacedRepetitionReady() {
     const commands = this.app.commands.listCommands?.() || [];
     const ids = new Set(commands.map(command => command.id));
@@ -3045,7 +3061,8 @@ class IncrementalReadingPlugin extends Plugin {
   runSetupCheck() {
     const issues = [];
     const notes = [];
-    if (!this.isSpacedRepetitionReady()) issues.push('Enable Spaced Repetition for card review.');
+    const cardScheduler = this.getActiveCardScheduler();
+    if (!cardScheduler || !cardScheduler.isReady()) issues.push('Enable Spaced Repetition for card review.');
     const vaultPaths = [
       ['Sources', this.sourcesFolder()],
       ['Extracts', this.extractsFolder()],
@@ -3142,6 +3159,7 @@ class IncrementalReadingPlugin extends Plugin {
     this.irRowsCache = null;
     this.treeIndexCache = null;
     this.duePoolCache = null;
+    this._cardSchedulerRegistry?.invalidateCache?.();
     this.irCollectionRevision++;
   }
 
@@ -3165,16 +3183,17 @@ class IncrementalReadingPlugin extends Plugin {
   }
 
   async _cardIsDue(file, today) {
-    const dateKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const base = today instanceof Date ? today : todayDate();
+    const dateKey = `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`;
+    const scheduler = this.getActiveCardScheduler();
+    if (!scheduler || !scheduler.isReady()) return false;
     const key = `${dateKey}:${file.stat?.mtime || 0}:${file.stat?.size || 0}`;
+    const cacheKey = `${scheduler.id}:${key}`;
     const cached = this.cardDueCache.get(file.path);
-    if (cached?.key === key) return cached.promise;
+    if (file.stat && cached?.key === cacheKey) return cached.promise;
 
-    const promise = this.app.vault.cachedRead(file).then(content => {
-      this.cardScheduleSignatures.set(file.path, spacedRepetitionScheduleSignature(content));
-      return spacedRepetitionCardIsDue(content, today);
-    });
-    this.cardDueCache.set(file.path, { key, promise });
+    const promise = scheduler.isNoteDue(file, dateKey);
+    if (file.stat) this.cardDueCache.set(file.path, { key: cacheKey, promise });
     try {
       return await promise;
     } catch (error) {
@@ -3189,15 +3208,18 @@ class IncrementalReadingPlugin extends Plugin {
     const today = todayDate();
     const active = this.app.workspace.getActiveFile();
     const dateKey = todayDateString(this.settings);
+    const isoToday = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(today, 'YYYY-MM-DD');
     const mode = this._mfUs1EffectiveMode();
+    const cardScheduler = this.getActiveCardScheduler();
+    const mixCards = this.settings.queue.mix_cards !== false;
+    const cardsReady = mixCards && Boolean(cardScheduler && cardScheduler.isReady());
+
     if (mode === 'unified') {
-      // Unified pool: canonical mf_* projection only; cards keep their SR path.
-      // The projector expects an ISO date; the display format (e.g. DD-MM-YYYY)
-      // must never be passed here or every queue build fails with
-      // "MF-US-1 队列投影失败" (real-device finding).
+      // Unified pool: canonical mf_* projection for topics; cards routed via CardScheduler.
       const { buildUnifiedQueue } = require('./src/integration/unified-queue-source.js');
       const rows = this.getIRRows();
-      const isoToday = this._mfUs1IsoToday();
       let source;
       try {
         source = buildUnifiedQueue({ rows, mode, today: isoToday, dateFormat: 'YYYY-MM-DD', config: this.settings.queueConfig || undefined });
@@ -3211,31 +3233,44 @@ class IncrementalReadingPlugin extends Plugin {
       const byPath = new Map(rows.map(row => [row.tfile.path, row]));
       const topics = (source.queue.selected || []).map(item => byPath.get(item.path)).filter(Boolean);
       const cards = [];
-      if (this.settings.queue.mix_cards !== false && this.isSpacedRepetitionReady()) {
-        const cardRows = rows.filter(row => row.fm && row.fm.type === 'card');
-        const dueCards = await filterAsyncConcurrent(cardRows, async item => this._cardIsDue(item.tfile, today));
-        cards.push(...dueCards);
+      if (cardsReady) {
+        const dueCardItems = await cardScheduler.listDueCards(isoToday, { rows });
+        const seenCardPaths = new Set();
+        for (const entry of dueCardItems) {
+          if (!entry?.filePath || seenCardPaths.has(entry.filePath)) continue;
+          seenCardPaths.add(entry.filePath);
+          const row = byPath.get(entry.filePath);
+          if (row) cards.push(row);
+        }
       }
       const pool = topics.concat(cards);
       return skipCurrent && active ? pool.filter(item => item.tfile.path !== active.path) : pool;
     }
-    const mixCards = this.settings.queue.mix_cards !== false;
-    const srReady = mixCards && this.isSpacedRepetitionReady();
-    const key = `${dateKey}:${this.irCollectionRevision}:${mixCards}:${srReady}`;
+
+    const schedulerId = cardScheduler ? cardScheduler.id : 'none';
+    const key = `${dateKey}:${this.irCollectionRevision}:${mixCards}:${schedulerId}:${cardsReady}`;
     if (this.duePoolCache?.key !== key) {
       const promise = (async () => {
-        const candidates = [];
-        for (const { tfile: f, fm } of this.getIRRows()) {
-          if (!isActiveIR(fm)) continue;
-          if (fm.type === 'card') {
-            if (!srReady) continue;
-          } else if (!isDue(fm, today, this.settings)) continue;
-          candidates.push({ tfile: f, fm });
+        const rows = this.getIRRows();
+        const byPath = new Map(rows.map(row => [row.tfile.path, row]));
+        const topics = [];
+        for (const { tfile: f, fm } of rows) {
+          if (!isActiveIR(fm) || fm.type === 'card') continue;
+          if (!isDue(fm, today, this.settings)) continue;
+          topics.push({ tfile: f, fm });
         }
-        return filterAsyncConcurrent(candidates, async item => {
-          if (item.fm.type !== 'card') return true;
-          return this._cardIsDue(item.tfile, today);
-        });
+        const cards = [];
+        if (cardsReady) {
+          const dueCardItems = await cardScheduler.listDueCards(isoToday, { rows });
+          const seenCardPaths = new Set();
+          for (const entry of dueCardItems) {
+            if (!entry?.filePath || seenCardPaths.has(entry.filePath)) continue;
+            seenCardPaths.add(entry.filePath);
+            const row = byPath.get(entry.filePath);
+            if (row) cards.push({ tfile: row.tfile, fm: row.fm });
+          }
+        }
+        return topics.concat(cards);
       })();
       this.duePoolCache = { key, promise };
       promise.catch(() => {
@@ -3262,6 +3297,11 @@ class IncrementalReadingPlugin extends Plugin {
     }
     if (paths === null) return null;
     const today = todayDate();
+    const isoToday = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(today, 'YYYY-MM-DD');
+    const cardScheduler = this.getActiveCardScheduler();
+    const cardsReady = this.settings.queue.mix_cards !== false && Boolean(cardScheduler && cardScheduler.isReady());
     const candidates = [];
     const seen = new Set();
     for (const p of paths) {
@@ -3273,7 +3313,7 @@ class IncrementalReadingPlugin extends Plugin {
       if (!isActiveIR(f)) continue;
       if (f.last_reviewed === todayStr) continue;
       if (f.type === 'card') {
-        if (this.settings.queue.mix_cards === false || !this.isSpacedRepetitionReady()) continue;
+        if (!cardsReady) continue;
       } else if (this._mfUs1EffectiveMode() === 'unified') {
         // Authoritative filter: the snapshot entry must still be a migrated,
         // writable topic. Do not re-filter with the legacy next_review date.
@@ -3285,8 +3325,8 @@ class IncrementalReadingPlugin extends Plugin {
     }
     return filterAsyncConcurrent(candidates, async item => {
       if (item.fm.type !== 'card') return true;
-      return this._cardIsDue(item.tfile, today);
-    });
+      return cardScheduler.isNoteDue(item.tfile, isoToday, { fm: item.fm });
+    }, 8);
   }
 
   async persistSessionSnapshot(queue) {
