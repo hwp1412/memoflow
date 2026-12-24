@@ -18,6 +18,9 @@ const { MemoFlowOverloadModal } = require('./views/overload-modal.js');
 const { MemoFlowUserGuideModal } = require('./views/user-guide-modal.js');
 const { ExtractOpenModal } = require('./views/extract-open-modal.js');
 const { PdfTocSplitModal } = require('./views/pdf-toc-modal.js');
+const { MemoFlowFilePickerModal } = require('./views/file-picker-modal.js');
+const { createDefaultSourceRegistry, locator: sourceLocator } = require('./sources/index.js');
+const htmlImport = require('./data/html-import.js');
 const { RefinePreviewModal } = require('./views/refine-modal.js');
 const { RefineHistoryModal, formatTime } = require('./views/refine-history-modal.js');
 const { RefineRestoreModal } = require('./views/refine-restore-modal.js');
@@ -104,6 +107,11 @@ class MemoFlowPlugin extends BasePlugin {
       callback: () => this.splitPdfByToc(),
     });
     this.addCommand({
+      id: 'memoflow-import-local-html',
+      name: '导入本地 HTML 文件为阅读来源',
+      callback: () => this.importLocalHtml(),
+    });
+    this.addCommand({
       id: 'memoflow-refine-extract',
       name: '原位精简当前摘录',
       callback: () => this._getRefineController().refineActive(),
@@ -186,6 +194,7 @@ class MemoFlowPlugin extends BasePlugin {
     return this._runActionMenu(MENU_LABELS.captureTitle, [
       { label: MENU_LABELS.capture[0], run: () => this.newSource() },
       { label: MENU_LABELS.capture[1], run: () => this.importClipping() },
+      { label: '导入本地 HTML 网页', run: () => this.importLocalHtml() },
       { label: MENU_LABELS.capture[2], run: () => this.extractClipboard() },
       { label: MENU_LABELS.capture[3], run: () => this.flashcardImageName() },
       { label: MENU_LABELS.capture[4], run: () => this.imageExtractClipboard() },
@@ -324,11 +333,26 @@ class MemoFlowPlugin extends BasePlugin {
     }
   }
 
+  _getSourceRegistry() {
+    if (!this._sourceRegistry) {
+      this._sourceRegistry = createDefaultSourceRegistry();
+    }
+    return this._sourceRegistry;
+  }
+
+  _sourceAdapterContext(extra = {}) {
+    return {
+      plugin: this,
+      getVaultFile: path => this._fileByPath(path),
+      ...extra,
+    };
+  }
+
   _pdfFileForSource(fm) {
     if (!fm) return null;
     for (const raw of [fm.pdf_vault_path, fm.pdf_path]) {
       if (!raw) continue;
-      const clean = String(raw).replace(/^['"]|['"]$/g, '').split('#')[0].replace(/^\/+/, '');
+      const clean = sourceLocator.cleanVaultPath(raw);
       const file = this.app.vault.getAbstractFileByPath(clean);
       if (file instanceof TFile && file.extension === 'pdf') return file;
     }
@@ -337,11 +361,17 @@ class MemoFlowPlugin extends BasePlugin {
 
   _findSourceForPdf(pdfFile) {
     if (!pdfFile || pdfFile.extension !== 'pdf') return null;
-    return this.getIRRows().find(row => {
-      if (row.fm?.type !== 'source') return false;
-      const target = this._pdfFileForSource(row.fm);
-      return target?.path === pdfFile.path;
-    }) || null;
+    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    return this._getSourceRegistry().findSourceRowForFile(
+      pdfFile,
+      rows,
+      this._sourceAdapterContext({
+        getVaultFile: path => {
+          const f = this._fileByPath(path);
+          return f instanceof TFile ? f : null;
+        },
+      }),
+    );
   }
 
   async openPdf() {
@@ -467,9 +497,13 @@ class MemoFlowPlugin extends BasePlugin {
 
   async _openLearningFile(file, type, readPointLine = 0) {
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
-    if (fm?.type === 'source' && this._pdfFileForSource(fm)) {
-      await this.openPdfForSource(file);
-      return;
+    if (fm?.type === 'source') {
+      const ctx = this._sourceAdapterContext({ sourceFile: file });
+      const adapter = this._getSourceRegistry().resolveForFrontmatter(fm, ctx);
+      if (adapter && adapter.kind !== 'md' && typeof adapter.openSource === 'function') {
+        await adapter.openSource(file, fm, ctx);
+        return;
+      }
     }
     const result = await super._openLearningFile(file, type, readPointLine);
     await new Promise(resolve => window.setTimeout(resolve, 0));
@@ -1471,6 +1505,164 @@ class MemoFlowPlugin extends BasePlugin {
       onConfirm: confirmed => this._executePdfTocSplit(sourceFile, fm, confirmed, totalPages),
     }).open();
     return { chapters, tocText, totalPages };
+  }
+
+  _collectVaultFilesByExtensions(extensions = []) {
+    const allowed = new Set(
+      (Array.isArray(extensions) ? extensions : [extensions])
+        .map(ext => String(ext || '').replace(/^\./, '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    if (!allowed.size) return [];
+    const roots = [
+      typeof this.attachmentsFolder === 'function' ? this.attachmentsFolder() : this.settings?.paths?.attachments,
+      typeof this.sourcesFolder === 'function' ? this.sourcesFolder() : this.settings?.paths?.sources,
+    ].filter(Boolean);
+
+    const seen = new Set();
+    const collected = [];
+    const visit = node => {
+      if (!node) return;
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) visit(child);
+        return;
+      }
+      if (!node.path || seen.has(node.path)) return;
+      const ext = String(node.extension || '').toLowerCase();
+      if (!allowed.has(ext)) return;
+      seen.add(node.path);
+      collected.push(node);
+    };
+
+    for (const rootPath of roots) {
+      visit(this._fileByPath(rootPath));
+    }
+    return collected.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+  }
+
+  async importLocalHtml(htmlFileOverride = null) {
+    let target = htmlFileOverride;
+    if (!target) {
+      const active = this.app.workspace.getActiveFile?.();
+      const activeExt = String(active?.extension || '').toLowerCase();
+      if (active && (activeExt === 'html' || activeExt === 'htm')) {
+        target = active;
+      }
+    }
+    if (target) {
+      return this._importHtmlFile(target);
+    }
+
+    const candidates = this._collectVaultFilesByExtensions(['html', 'htm']);
+    if (!candidates.length) {
+      const attachDir = typeof this.attachmentsFolder === 'function' ? this.attachmentsFolder() : 'Attachments';
+      const sourceDir = typeof this.sourcesFolder === 'function' ? this.sourcesFolder() : 'Sources';
+      new Notice(`未找到本地 HTML 文件。请先将 .html / .htm 放入「${attachDir}」或「${sourceDir}」文件夹。`, 7000);
+      return null;
+    }
+
+    new MemoFlowFilePickerModal(this.app, {
+      files: candidates,
+      placeholder: '选择要导入为阅读来源的本地 HTML 文件…',
+      onChoose: file => { void this._importHtmlFile(file); },
+    }).open();
+    return candidates;
+  }
+
+  async _importHtmlFile(htmlFile, { open = true } = {}) {
+    if (!htmlFile) return null;
+    let rawHtml = '';
+    try {
+      rawHtml = await this.app.vault.read(htmlFile);
+    } catch (error) {
+      new Notice(`读取 HTML 文件失败：${error.message || '未知错误'}`, 7000);
+      return null;
+    }
+
+    const fallbackTitle = htmlFile.basename || htmlFile.name || '导入网页';
+    const meta = htmlImport.extractHtmlMetadata(rawHtml, fallbackTitle);
+    const converted = htmlImport.htmlToCleanMarkdown(rawHtml, { baseUrl: meta.baseUrl });
+    if (!converted.markdown) {
+      new Notice('HTML 文件中未提取到有效正文内容。', 6000);
+      return null;
+    }
+
+    const folder = typeof this.sourcesFolder === 'function'
+      ? this.sourcesFolder()
+      : (this.settings?.paths?.sources || 'Sources/Incremental Reading/Sources');
+    await this._ensureVaultFolder(folder);
+
+    const baseTitle = htmlImport.sanitizeHtmlNoteTitle(meta.title);
+    const usedNames = new Set(this._hierarchyRows().map(row => String(row.tfile?.basename || '').toLowerCase()));
+    let name = baseTitle;
+    let suffix = 1;
+    while (this._fileByPath(`${folder}/${name}.md`) || usedNames.has(name.toLowerCase())) {
+      name = `${baseTitle} ${++suffix}`;
+    }
+    const notePath = `${folder}/${name}.md`;
+
+    const priority = 50;
+    const interval = 3;
+    const fmt = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
+    const nextDate = new Date();
+    nextDate.setHours(0, 0, 0, 0);
+    nextDate.setDate(nextDate.getDate() + interval);
+
+    const content = htmlImport.buildHtmlSourceNote({
+      title: meta.title,
+      markdown: converted.markdown,
+      htmlVaultPath: htmlFile.path,
+      sourceUrl: meta.sourceUrl,
+      author: meta.author,
+      priority,
+      interval,
+      nextReview: dateCore.formatDate(nextDate, fmt),
+      dateAdded: this._todayKey(),
+      links: converted.links,
+    });
+
+    const mfCreation = typeof this._mfUs1CreateTopicFromHost === 'function'
+      ? await this._mfUs1CreateTopicFromHost({
+        requestId: `html-import:${notePath}`,
+        kind: 'source',
+        priority,
+        parentFile: null,
+        path: notePath,
+        content,
+      })
+      : { handled: false };
+
+    let created = null;
+    if (mfCreation.handled) {
+      if (mfCreation.outcome.status !== 'applied' && mfCreation.outcome.status !== 'duplicate') {
+        new Notice(`导入 HTML 失败：${(mfCreation.outcome && mfCreation.outcome.reason) || mfCreation.outcome.status || '未知错误'}`, 8000);
+        return null;
+      }
+      created = this._fileByPath(notePath);
+      if (!created) {
+        new Notice(`HTML 来源创建结果未确认：${notePath}`, 8000);
+        return null;
+      }
+    } else {
+      try {
+        created = await this.app.vault.create(notePath, content);
+      } catch (error) {
+        new Notice(`生成 HTML 来源笔记失败：${error.message || '未知错误'}`, 7000);
+        return null;
+      }
+    }
+
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    new Notice(`已导入离线 HTML 来源：${name}`, 6000);
+    if (open && created) {
+      try {
+        const leaf = this.app.workspace.getLeaf('tab');
+        await leaf.openFile(created);
+      } catch (error) {
+        console.error('[MemoFlow] could not open imported HTML source', error);
+      }
+    }
+    return created;
   }
 
   async _executePdfTocSplit(sourceFile, fm, chapters, totalPages) {
