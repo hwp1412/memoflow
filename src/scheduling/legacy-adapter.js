@@ -320,8 +320,6 @@ function adaptLegacyTopic(raw, context = {}) {
       status: mappedStatus,
       priority,
       mf_id: result.identity.kind === 'persistent' ? result.identity.id : null,
-      mf_parent_id: null,
-      mf_root_id: null,
       mf_ideal_due: modernIdeal || idealDue,
       mf_not_before: notBefore,
       mf_interval_days: modernInterval == null ? interval : modernInterval,

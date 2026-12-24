@@ -54,8 +54,9 @@ test('extract creation distinguishes cancellation from an automatic interval', (
 });
 
 test('extract notes receive a configurable highlight in editor and reading views', () => {
+  const settingsTab = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'settings-tab.js'), 'utf8');
   assert.match(main, /extract_highlight_color: DEFAULT_EXTRACT_HIGHLIGHT_COLOR/);
-  assert.match(main, /setName\('Extract highlight colour'\)/);
+  assert.match(settingsTab, /setName\('摘录高亮颜色'\)/);
   assert.match(main, /getFm\(this\.app, view\.file\)\?\.type === 'extract'/);
   assert.match(main, /toggleClass\('ir-extract-view', isExtract\)/);
   assert.match(main, /editor\.replaceRange\(excerptHighlightMarkup\(editor\.getRange\(from, to\)\), from, to\)/);
@@ -86,13 +87,13 @@ test('stats command opens the visual analytics dashboard', () => {
   const method = main.match(/async stats\(\) \{([\s\S]*?)\n  \}/)?.[1] || '';
   assert.match(method, /openDashboard\('stats'\)/);
   assert.doesNotMatch(method, /new Notice/);
-  assert.match(main, /_activityChart\(parent, days\)/);
-  assert.match(main, /_distributionChart\(parent, rows\)/);
-  assert.match(main, /Learning analytics/);
+  const dashboardView = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'dashboard-view.js'), 'utf8');
+  assert.match(dashboardView, /scrollToSection\(section\)/);
+  assert.match(dashboardView, /section === 'analytics'/);
 });
 
 test('note navigation defers timeline work and skips forced view visibility checks', () => {
-  const queueOpen = main.slice(main.indexOf('class IRQueueView'), main.indexOf('//  Settings Tab'));
+  const queueOpen = main.slice(main.indexOf('class IRQueueView'), main.indexOf('class KnowledgeTreeView'));
   assert.match(queueOpen, /workspace\.on\('file-open',[\s\S]*?this\._scheduleTimelineRefresh\(file\)/);
   assert.match(queueOpen, /_scheduleTimelineRefresh\(file\)[\s\S]*?\}, 120\)/);
   assert.doesNotMatch(queueOpen, /active-leaf-change',[\s\S]{0,300}?isViewVisible\(this\)/);
@@ -113,12 +114,12 @@ test('hidden collection views defer metadata renders', () => {
 });
 
 test('vault structure and card-body listeners are scoped and defer expensive card renders', () => {
-  const queue = main.slice(main.indexOf('class IRQueueView'), main.indexOf('//  Settings Tab'));
-  const dashboard = main.slice(main.indexOf('class MainDashboardView'), main.indexOf('class KnowledgeTreeView'));
+  const queue = main.slice(main.indexOf('class IRQueueView'), main.indexOf('class KnowledgeTreeView'));
+  const dashboardView = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'dashboard-view.js'), 'utf8');
   assert.match(queue, /isPathInIRCollection\(this\.plugin\.settings, file\?\.path\)/);
   assert.match(queue, /this\.needsRowsRender = true/);
   assert.doesNotMatch(queue, /_scheduleRowsRender\('card-modify'\)/);
-  assert.match(dashboard, /this\.needsRender = true/);
+  assert.match(dashboardView, /this\.needsRender = true/);
   assert.match(main, /vault\.on\('create', file => \{[\s\S]*?isPathInIRCollection/);
   assert.match(main, /isPathInIRCollection\(this\.settings, oldPath\)[\s\S]*?isPathInIRCollection\(this\.settings, file\?\.path\)/);
 });
