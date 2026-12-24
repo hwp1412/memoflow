@@ -150,6 +150,83 @@
   margin-bottom: 8px;
 }
 
+.mf-overload-undo-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 9px;
+  background: var(--background-secondary);
+}
+
+.mf-overload-undo-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mf-overload-warning {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--text-warning, #d97706);
+  background: var(--background-secondary);
+  font-size: 12px;
+}
+
+.mf-overload-section-title {
+  margin: 10px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.mf-overload-slots,
+.mf-overload-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  font-size: 12px;
+}
+
+.mf-overload-slot,
+.mf-overload-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mf-overload-slot.is-overloaded .mf-overload-slot-status {
+  color: var(--text-error, #dc2626);
+  font-weight: 600;
+}
+
+.mf-overload-item-prio {
+  font-weight: 600;
+  min-width: 34px;
+}
+
+.mf-overload-item-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mf-overload-item-dates {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 /* Chinese user guide. */
 .mf-guide-modal h3 {
   margin: 18px 0 8px;
