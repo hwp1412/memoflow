@@ -2823,9 +2823,39 @@ class IncrementalReadingPlugin extends Plugin {
     while (this.app.vault.getAbstractFileByPath(`${folder}/${name}.md`)) {
       name = `${safeParent} - Card ${++cardNum}`;
     }
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const allocUuid = () => {
+      if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+        return globalThis.crypto.randomUUID().toLowerCase();
+      }
+      const bytes = new Uint8Array(16);
+      if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+        globalThis.crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+      }
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    };
+    const mfId = allocUuid();
+    const anchorId = mfId.replace(/-/g, '').slice(0, 8);
+    const parentFm = getFm(this.app, parentFile);
+    const parentMfId = parentFm && typeof parentFm.mf_id === 'string' && uuidRe.test(parentFm.mf_id)
+      ? parentFm.mf_id.toLowerCase()
+      : null;
+    const rootMfId = parentFm && typeof parentFm.mf_root_id === 'string' && uuidRe.test(parentFm.mf_root_id)
+      ? parentFm.mf_root_id.toLowerCase()
+      : parentMfId;
+    const extraHasKey = key => Array.isArray(extraFrontmatter)
+      && extraFrontmatter.some(line => new RegExp(`^['"]?${key}['"]?\\s*:`).test(String(line || '').trim()));
     const fm = [
       '---',
       'type: card',
+      ...(extraHasKey('mf_id') ? [] : [`mf_id: ${mfId}`]),
+      ...(extraHasKey('mf_parent_id') ? [] : [`mf_parent_id: ${parentMfId || 'null'}`]),
+      ...(extraHasKey('mf_root_id') ? [] : [`mf_root_id: ${rootMfId || 'null'}`]),
       `source: ${JSON.stringify(`[[${parentTitle}]]`)}`,
       `date_added: ${todayDateString(this.settings)}`,
       `card_format: ${format}`,
@@ -2839,11 +2869,14 @@ class IncrementalReadingPlugin extends Plugin {
       '---',
       '',
     ];
+    const body = this._spacedRepetitionBody(format, question, answer);
+    const hasAnchor = /<!--\s*mf-cid:[a-z0-9][a-z0-9_=-]{7,63}\s*-->/i.test(body);
+    const anchoredBody = hasAnchor ? body : `${body.trimEnd()}\n<!--mf-cid:${anchorId}-->\n`;
     const file = await this.app.vault.create(
       `${folder}/${name}.md`,
-      fm.join('\n') + this._spacedRepetitionBody(format, question, answer)
+      fm.join('\n') + anchoredBody
     );
-    return { file, name };
+    return { file, name, mfId, anchorId };
   }
 
   _legacyCardFiles() {

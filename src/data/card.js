@@ -1,6 +1,15 @@
 'use strict';
 
 const text = require('./text.js');
+const {
+  normalizeVaultPath,
+  normalizeUuid,
+  generateUuidV4,
+  generateSubCardId,
+  formatCardUid,
+  parseCardUid,
+  isStableCardUid,
+} = require('./identity-index.js');
 
 function normalizeCardInput({ format = 'basic', question = '', answer = '' } = {}) {
   const normalizedFormat = format === 'cloze' || format === 'reverse' ? format : 'basic';
@@ -56,4 +65,104 @@ function buildCardPrefill(body, selection = '', maxLength = 400) {
   return stripped.slice(0, Math.max(20, Number(maxLength) || 400)).trim();
 }
 
-module.exports = { normalizeCardInput, validateCardInput, buildCardPrefill, hasClozeMarker, convertAnkiCloze, countClozeCards };
+function resolveSubCardId(subCard) {
+  if (!subCard || typeof subCard !== 'object') return '';
+  return String(subCard.subCardId || subCard.key || '').trim();
+}
+
+function buildCardUid(noteMfId, subCardId) {
+  return formatCardUid(noteMfId, subCardId);
+}
+
+function buildLegacyCardKey(filePath, subCardKey) {
+  const norm = normalizeVaultPath(filePath);
+  const key = String(subCardKey == null ? '' : subCardKey).trim();
+  if (!norm || !key) return null;
+  return `${norm}#${key}`;
+}
+
+function resolveCardIdentifiers({ noteMfId = null, filePath = '', subCard = null } = {}) {
+  const normMfId = normalizeUuid(noteMfId);
+  const normPath = normalizeVaultPath(filePath);
+  const legacySubKey = String(subCard?.key || subCard?.subCardId || '').trim();
+  const subCardId = resolveSubCardId(subCard);
+  const cardUid = normMfId && subCardId ? formatCardUid(normMfId, subCardId) : null;
+  const legacyKey = normPath && legacySubKey ? `${normPath}#${legacySubKey}` : null;
+  const rawLegacyKey = filePath && legacySubKey && filePath !== normPath ? `${filePath}#${legacySubKey}` : null;
+
+  return {
+    primaryId: cardUid || legacyKey || rawLegacyKey || subCardId,
+    cardUid,
+    legacyKey,
+    rawLegacyKey,
+    noteMfId: normMfId,
+    subCardId,
+    legacySubKey,
+    isStable: Boolean(cardUid),
+  };
+}
+
+function readCardStateFromStore(store, { noteMfId = null, filePath = '', subCard = null } = {}) {
+  const activeStore = store && typeof store === 'object' ? store : {};
+  const ids = resolveCardIdentifiers({ noteMfId, filePath, subCard });
+  const candidates = [];
+
+  if (ids.cardUid) candidates.push({ key: ids.cardUid, isLegacy: false });
+  if (ids.noteMfId && ids.legacySubKey && ids.legacySubKey !== ids.subCardId) {
+    candidates.push({ key: formatCardUid(ids.noteMfId, ids.legacySubKey), isLegacy: false });
+  }
+  if (ids.legacyKey) candidates.push({ key: ids.legacyKey, isLegacy: true });
+  if (ids.rawLegacyKey) candidates.push({ key: ids.rawLegacyKey, isLegacy: true });
+
+  for (const candidate of candidates) {
+    if (Object.prototype.hasOwnProperty.call(activeStore, candidate.key)) {
+      return {
+        found: true,
+        state: activeStore[candidate.key],
+        matchedKey: candidate.key,
+        isLegacyMatch: candidate.isLegacy,
+        preferredKey: ids.primaryId,
+        identifiers: ids,
+      };
+    }
+  }
+
+  return {
+    found: false,
+    state: null,
+    matchedKey: null,
+    isLegacyMatch: false,
+    preferredKey: ids.primaryId,
+    identifiers: ids,
+  };
+}
+
+function createCardIdentityFields({ parentFm = null, noteMfId = null, allocateUuid = null } = {}) {
+  const mfId = normalizeUuid(noteMfId) || (typeof allocateUuid === 'function' ? normalizeUuid(allocateUuid()) : null) || generateUuidV4();
+  const parentId = parentFm && normalizeUuid(parentFm.mf_id);
+  const rootId = (parentFm && normalizeUuid(parentFm.mf_root_id)) || parentId || null;
+  const anchorId = generateSubCardId(mfId, 8);
+  return {
+    mf_id: mfId,
+    mf_parent_id: parentId || null,
+    mf_root_id: rootId || null,
+    anchorId,
+  };
+}
+
+module.exports = {
+  normalizeCardInput,
+  validateCardInput,
+  buildCardPrefill,
+  hasClozeMarker,
+  convertAnkiCloze,
+  countClozeCards,
+  resolveSubCardId,
+  buildCardUid,
+  buildLegacyCardKey,
+  resolveCardIdentifiers,
+  readCardStateFromStore,
+  createCardIdentityFields,
+  parseCardUid,
+  isStableCardUid,
+};

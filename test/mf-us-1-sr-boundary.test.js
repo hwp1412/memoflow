@@ -179,7 +179,9 @@ test('creating a card writes no IR scheduling fields and leaves the parent untou
   assert.match(file.content, /ir_spaced_repetition: true/);
   assert.match(file.content, /flashcards\/incremental-reading/);
   assert.doesNotMatch(file.content, /^(interval|next_review|review_count|priority|a_factor):/m);
-  assert.doesNotMatch(file.content, /mf_id|mf_revision|mf_ideal_due/);
+  assert.match(file.content, /^mf_id:\s+[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/m);
+  assert.match(file.content, /<!--mf-cid:[0-9a-f]{8,}-->/);
+  assert.doesNotMatch(file.content, /mf_revision|mf_ideal_due|mf_interval_days|mf_not_before|mf_scheduler_version/);
   assert.equal(parent.content, before);
   assert.equal(hostCalls, 0);
 });
