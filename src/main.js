@@ -36,6 +36,7 @@ class MemoFlowPlugin extends BasePlugin {
     this._pdfHighlightObservers = new Map();
     this._pdfHighlightTimers = new Map();
     this.applyUiTheme();
+    this.addSettingTab(new MemoFlowSettingTab(this.app, this));
 
     this.registerView(VIEW_TYPE, leaf => new MemoFlowDashboardView(leaf, this));
     this.registerView(REVIEW_VIEW_TYPE, leaf => new MemoFlowReviewView(leaf, this));
@@ -114,14 +115,6 @@ class MemoFlowPlugin extends BasePlugin {
       this.registerEvent(this.app.vault.on('rename', () => this._schedulePdfHighlightSync()));
     }
     this.app.workspace.onLayoutReady(() => this._syncReadingSurface());
-  }
-
-  addSettingTab(tab) {
-    // Upstream registers its English settings tab inside super.onload().
-    // Replace it with the Chinese tab, but let any later tab pass through.
-    if (this.__mfChineseSettingsTab) return super.addSettingTab(tab);
-    this.__mfChineseSettingsTab = true;
-    return super.addSettingTab(new MemoFlowSettingTab(this.app, this));
   }
 
   isSpacedRepetitionReady() {
@@ -361,9 +354,11 @@ class MemoFlowPlugin extends BasePlugin {
         view._scheduleRowsRender('grade-complete');
       }
     }
-    for (const leaf of this.app.workspace.getLeavesOfType('ir-main-dashboard')) {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
       const view = leaf.view;
-      if (view?.needsRender && typeof view._requestRender === 'function') view._requestRender();
+      if (view?.needsRender && typeof view.scheduleRefresh === 'function') {
+        view.scheduleRefresh('grade-complete');
+      }
     }
     for (const type of ['ir-tree-view', 'ir-tree-sidebar']) {
       for (const leaf of this.app.workspace.getLeavesOfType(type)) {
