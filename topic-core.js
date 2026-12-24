@@ -52,4 +52,25 @@ function interleaveLearningItems(items, score = () => 0) {
 }
 // <<< topic-core-functions
 
-module.exports = { progressAwareAFactor, hasProgressAdvanced, interleaveLearningItems };
+const {
+  interleaveByRatio,
+  parseTopicItemRatio,
+  normalizeTopicItemRatio,
+  RATIO_PRESETS,
+} = require('./src/supermemo/topic-item-ratio.js');
+
+function interleaveLearningItemsWithRatio(items, score = () => 0, options = undefined) {
+  if (options === undefined || options === null) {
+    return interleaveLearningItems(items, score);
+  }
+  return interleaveByRatio(items, score, options);
+}
+
+module.exports = {
+  progressAwareAFactor,
+  hasProgressAdvanced,
+  interleaveLearningItems: interleaveLearningItemsWithRatio,
+  parseTopicItemRatio,
+  normalizeTopicItemRatio,
+  RATIO_PRESETS,
+};
