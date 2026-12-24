@@ -1,6 +1,33 @@
-/* MemoFlow unified review shell: one paper surface for topics and cards. */
+/* MemoFlow unified review shell: Typora GitHub default with optional paper-ink theme. */
 
 .mf-review-view {
+  --mf-rv-bg: #ffffff;
+  --mf-rv-paper: #ffffff;
+  --mf-rv-surface-2: #f6f8fa;
+  --mf-rv-ink: #333333;
+  --mf-rv-muted: #656d76;
+  --mf-rv-line: #e7eaed;
+  --mf-rv-accent: #4183c4;
+  --mf-rv-amber: #bf8700;
+  height: 100%;
+  overflow: auto;
+  background: var(--mf-rv-bg);
+  color: var(--mf-rv-ink);
+  font-family: "Open Sans", "Clear Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+.theme-dark .mf-review-view {
+  --mf-rv-bg: #1f2428;
+  --mf-rv-paper: #24292e;
+  --mf-rv-surface-2: #2b3137;
+  --mf-rv-ink: #e6edf3;
+  --mf-rv-muted: #8b949e;
+  --mf-rv-line: rgba(240, 246, 252, 0.12);
+  --mf-rv-accent: #58a6ff;
+  --mf-rv-amber: #d29922;
+}
+
+body.mf-theme-paper-ink .mf-review-view {
   --mf-rv-bg: #f5f1e8;
   --mf-rv-paper: #fbf8f1;
   --mf-rv-ink: #2a251d;
@@ -8,16 +35,13 @@
   --mf-rv-line: rgba(42, 37, 29, 0.12);
   --mf-rv-accent: #3e5c76;
   --mf-rv-amber: #c98f2e;
-  height: 100%;
-  overflow: auto;
   background:
     radial-gradient(circle at 12% 0%, rgba(201, 143, 46, 0.08), transparent 38%),
     var(--mf-rv-bg);
-  color: var(--mf-rv-ink);
   font-family: var(--font-text, var(--font-interface));
 }
 
-.theme-dark .mf-review-view {
+body.mf-theme-paper-ink.theme-dark .mf-review-view {
   --mf-rv-bg: #171613;
   --mf-rv-paper: #1f1d19;
   --mf-rv-ink: #ede6d6;
@@ -94,8 +118,13 @@
 .mf-rv-panel {
   overflow: hidden;
   border: 1px solid var(--mf-rv-line);
-  border-radius: 20px;
+  border-radius: 8px;
   background: var(--mf-rv-paper);
+  box-shadow: 0 1px 2px rgba(31, 35, 40, 0.04);
+}
+
+body.mf-theme-paper-ink .mf-rv-panel {
+  border-radius: 20px;
   box-shadow: 0 14px 38px rgba(42, 37, 29, 0.06);
 }
 

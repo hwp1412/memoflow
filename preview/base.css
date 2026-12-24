@@ -1,24 +1,24 @@
 /* Browser preview shim: supplies the Obsidian variables MemoFlow relies on. */
 
 :root {
-  --font-interface: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-interface: "Open Sans", "Clear Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-text: var(--font-interface);
   --background-primary: #ffffff;
-  --background-secondary: #f6f4ef;
-  --text-normal: #2a251d;
-  --text-muted: #7b7263;
-  --background-modifier-border: rgba(42, 37, 29, 0.12);
-  --interactive-accent: #3e5c76;
+  --background-secondary: #f6f8fa;
+  --text-normal: #333333;
+  --text-muted: #656d76;
+  --background-modifier-border: #e7eaed;
+  --interactive-accent: #4183c4;
   color-scheme: light;
 }
 
 body.theme-dark {
-  --background-primary: #1b1a17;
-  --background-secondary: #22201c;
-  --text-normal: #ede6d6;
-  --text-muted: #a79d8c;
-  --background-modifier-border: rgba(237, 230, 214, 0.14);
-  --interactive-accent: #9db8ce;
+  --background-primary: #1f2428;
+  --background-secondary: #24292e;
+  --text-normal: #e6edf3;
+  --text-muted: #8b949e;
+  --background-modifier-border: rgba(240, 246, 252, 0.14);
+  --interactive-accent: #58a6ff;
   color-scheme: dark;
 }
 
@@ -34,12 +34,12 @@ body {
 }
 
 body.mf-preview {
-  background: #ded8ca;
+  background: #f0f2f5;
   font-family: var(--font-interface);
 }
 
 body.mf-preview.theme-dark {
-  background: #0f0e0c;
+  background: #161b22;
 }
 
 body.mf-preview #app {

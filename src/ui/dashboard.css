@@ -1,4 +1,4 @@
-/* MemoFlow dashboard — scoped under .mf-view; paper/ink palette. */
+/* MemoFlow dashboard — scoped under .mf-view; Typora GitHub default with optional paper-ink theme. */
 
 .mf-view-host {
   height: 100%;
@@ -11,6 +11,87 @@
 }
 
 .mf-view {
+  --mf-bg: #ffffff;
+  --mf-surface: #ffffff;
+  --mf-surface-2: #f6f8fa;
+  --mf-ink: #333333;
+  --mf-muted: #656d76;
+  --mf-line: #e7eaed;
+  --mf-line-strong: #d0d7de;
+  --mf-accent: #4183c4;
+  --mf-accent-soft: rgba(65, 131, 196, 0.1);
+  --mf-amber: #bf8700;
+  --mf-amber-soft: rgba(191, 135, 0, 0.12);
+  --mf-amber-ink: #9a6700;
+  --mf-coral: #cf222e;
+  --mf-coral-soft: rgba(207, 34, 46, 0.09);
+  --mf-green: #1a7f37;
+  --mf-green-soft: rgba(26, 127, 55, 0.1);
+  --mf-feature: #f6f8fa;
+  --mf-feature-border: #d0d7de;
+  --mf-feature-ink: #24292f;
+  --mf-feature-muted: #57606a;
+  --mf-feature-pill-bg: #ffffff;
+  --mf-feature-pill-border: #d0d7de;
+  --mf-feature-high-ink: #cf222e;
+  --mf-feature-mid-ink: #9a6700;
+  --mf-feature-btn-bg: #ffffff;
+  --mf-feature-btn-hover: #eaeef2;
+  --mf-shadow: 0 1px 2px rgba(31, 35, 40, 0.04);
+  --mf-radius: 8px;
+  --mf-radius-sm: 6px;
+  --mf-font: "Open Sans", "Clear Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mf-serif: var(--mf-font);
+  position: relative;
+  min-height: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background-color: var(--mf-bg);
+  background-image: none;
+  background-repeat: no-repeat;
+  color: var(--mf-ink);
+  font-family: var(--mf-font);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  container-type: inline-size;
+  container-name: memoflow;
+}
+
+.theme-dark .mf-view {
+  --mf-bg: #1f2428;
+  --mf-surface: #24292e;
+  --mf-surface-2: #2b3137;
+  --mf-ink: #e6edf3;
+  --mf-muted: #8b949e;
+  --mf-line: rgba(240, 246, 252, 0.12);
+  --mf-line-strong: rgba(240, 246, 252, 0.2);
+  --mf-accent: #58a6ff;
+  --mf-accent-soft: rgba(88, 166, 255, 0.14);
+  --mf-amber: #d29922;
+  --mf-amber-soft: rgba(210, 153, 34, 0.14);
+  --mf-amber-ink: #e3b341;
+  --mf-coral: #f85149;
+  --mf-coral-soft: rgba(248, 81, 73, 0.14);
+  --mf-green: #3fb950;
+  --mf-green-soft: rgba(63, 185, 80, 0.14);
+  --mf-feature: #262c36;
+  --mf-feature-border: rgba(240, 246, 252, 0.16);
+  --mf-feature-ink: #e6edf3;
+  --mf-feature-muted: #8b949e;
+  --mf-feature-pill-bg: rgba(240, 246, 252, 0.08);
+  --mf-feature-pill-border: rgba(240, 246, 252, 0.14);
+  --mf-feature-high-ink: #ff7b72;
+  --mf-feature-mid-ink: #e3b341;
+  --mf-feature-btn-bg: rgba(240, 246, 252, 0.08);
+  --mf-feature-btn-hover: rgba(240, 246, 252, 0.14);
+  --mf-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  background-image: none;
+}
+
+/* Optional classic paper-and-ink theme */
+body.mf-theme-paper-ink .mf-view {
   --mf-bg: #f5f1e8;
   --mf-surface: #fbf8f1;
   --mf-surface-2: #f0ebdd;
@@ -28,33 +109,27 @@
   --mf-green: #4e7357;
   --mf-green-soft: rgba(78, 115, 87, 0.12);
   --mf-feature: #2f3b44;
+  --mf-feature-border: transparent;
   --mf-feature-ink: #f6f1e7;
   --mf-feature-muted: #bfb7a8;
+  --mf-feature-pill-bg: rgba(255, 255, 255, 0.09);
+  --mf-feature-pill-border: transparent;
+  --mf-feature-high-ink: #ffd9ce;
+  --mf-feature-mid-ink: #ffe3b3;
+  --mf-feature-btn-bg: rgba(255, 255, 255, 0.09);
+  --mf-feature-btn-hover: rgba(255, 255, 255, 0.16);
   --mf-shadow: 0 1px 2px rgba(42, 37, 29, 0.04), 0 18px 40px -28px rgba(42, 37, 29, 0.45);
   --mf-radius: 18px;
   --mf-radius-sm: 12px;
   --mf-font: var(--font-interface, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif);
   --mf-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", Georgia, serif;
-  position: relative;
-  min-height: 100%;
-  height: 100%;
-  overflow-y: auto;
-  overflow-x: hidden;
-  background-color: var(--mf-bg);
+  line-height: 1.5;
   background-image:
     radial-gradient(1000px 420px at 12% -8%, rgba(201, 143, 46, 0.1), transparent 70%),
     radial-gradient(900px 380px at 96% 0%, rgba(62, 92, 118, 0.07), transparent 72%);
-  background-repeat: no-repeat;
-  color: var(--mf-ink);
-  font-family: var(--mf-font);
-  font-size: 14px;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-  container-type: inline-size;
-  container-name: memoflow;
 }
 
-.theme-dark .mf-view {
+body.mf-theme-paper-ink.theme-dark .mf-view {
   --mf-bg: #171613;
   --mf-surface: #1f1d19;
   --mf-surface-2: #26231d;
@@ -72,8 +147,15 @@
   --mf-green: #93be9c;
   --mf-green-soft: rgba(147, 190, 156, 0.12);
   --mf-feature: #24211c;
+  --mf-feature-border: transparent;
   --mf-feature-ink: #ede6d6;
   --mf-feature-muted: #a79d8c;
+  --mf-feature-pill-bg: rgba(255, 255, 255, 0.09);
+  --mf-feature-pill-border: transparent;
+  --mf-feature-high-ink: #ffd9ce;
+  --mf-feature-mid-ink: #ffe3b3;
+  --mf-feature-btn-bg: rgba(255, 255, 255, 0.09);
+  --mf-feature-btn-hover: rgba(255, 255, 255, 0.16);
   --mf-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 18px 40px -28px rgba(0, 0, 0, 0.8);
   background-image:
     radial-gradient(1000px 420px at 12% -8%, rgba(227, 185, 104, 0.06), transparent 70%),
@@ -588,11 +670,21 @@
   padding: 24px;
   overflow: hidden;
   background: var(--mf-feature);
-  border-color: transparent;
+  border-color: var(--mf-feature-border);
+  border-left: 3px solid var(--mf-accent);
   color: var(--mf-feature-ink);
 }
 
 .mf-next-card::before {
+  display: none;
+}
+
+body.mf-theme-paper-ink .mf-next-card {
+  border-left: 1px solid transparent;
+}
+
+body.mf-theme-paper-ink .mf-next-card::before {
+  display: block;
   content: "";
   position: absolute;
   top: -80px;
@@ -635,7 +727,8 @@
 }
 
 .mf-next-card .mf-type-badge {
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--mf-feature-pill-bg);
+  border: 1px solid var(--mf-feature-pill-border);
   color: var(--mf-feature-ink);
 }
 
@@ -692,7 +785,8 @@
   height: 20px;
   padding: 0 7px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--mf-feature-pill-bg);
+  border: 1px solid var(--mf-feature-pill-border);
   color: var(--mf-feature-ink);
   font-size: 10.5px;
   font-weight: 650;
@@ -700,13 +794,15 @@
 }
 
 .mf-pill.is-high {
-  background: color-mix(in srgb, var(--mf-coral) 26%, transparent);
-  color: #ffd9ce;
+  background: color-mix(in srgb, var(--mf-coral) 14%, transparent);
+  border-color: color-mix(in srgb, var(--mf-coral) 28%, transparent);
+  color: var(--mf-feature-high-ink);
 }
 
 .mf-pill.is-mid {
-  background: color-mix(in srgb, var(--mf-amber) 24%, transparent);
-  color: #ffe3b3;
+  background: color-mix(in srgb, var(--mf-amber) 14%, transparent);
+  border-color: color-mix(in srgb, var(--mf-amber) 28%, transparent);
+  color: var(--mf-feature-mid-ink);
 }
 
 .mf-next-actions {
@@ -721,13 +817,13 @@
 }
 
 .mf-next-card .mf-btn-secondary {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: var(--mf-feature-btn-bg);
+  border-color: var(--mf-feature-pill-border);
 }
 
 .mf-next-card .mf-btn-secondary:hover,
 .mf-next-card .mf-btn-subtle:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--mf-feature-btn-hover);
 }
 
 .mf-next-card .mf-btn-subtle {
