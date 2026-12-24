@@ -2075,3 +2075,273 @@ body.mf-theme-paper-ink .mf-next-card::before {
     height: 36px !important;
   }
 }
+
+/* ===== Analytics insights: retention, heatmap, unified split, leech & export ===== */
+
+.mf-forecast-split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+
+.mf-split-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--mf-surface-2);
+  color: var(--mf-muted);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-split-pill.is-ideal {
+  background: var(--mf-accent-soft);
+  color: var(--mf-accent);
+}
+
+.mf-split-pill.is-postponed {
+  background: var(--mf-amber-soft);
+  color: var(--mf-amber-ink);
+}
+
+.mf-split-pill.is-card {
+  background: var(--mf-green-soft);
+  color: var(--mf-green);
+}
+
+.mf-analytics-metrics {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--mf-line);
+}
+
+.mf-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mf-metric-card {
+  padding: 10px 11px;
+  border: 1px solid var(--mf-line);
+  border-radius: var(--mf-radius-sm);
+  background: color-mix(in srgb, var(--mf-surface-2) 55%, var(--mf-surface));
+}
+
+.mf-metric-label {
+  color: var(--mf-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.mf-metric-value {
+  margin-top: 2px;
+  color: var(--mf-ink);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-metric-sub {
+  margin-top: 3px;
+  color: var(--mf-muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.mf-rating-dist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.mf-rating-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--mf-surface-2);
+  color: var(--mf-muted);
+}
+
+.mf-rating-pill.is-again {
+  background: var(--mf-coral-soft);
+  color: var(--mf-coral);
+}
+
+.mf-rating-pill.is-hard {
+  background: var(--mf-amber-soft);
+  color: var(--mf-amber-ink);
+}
+
+.mf-rating-pill.is-good {
+  background: var(--mf-accent-soft);
+  color: var(--mf-accent);
+}
+
+.mf-rating-pill.is-easy {
+  background: var(--mf-green-soft);
+  color: var(--mf-green);
+}
+
+.mf-heatmap-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--mf-line);
+}
+
+.mf-heatmap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.mf-heatmap-tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.mf-view .mf-heatmap-tab {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--mf-line);
+  border-radius: 999px;
+  background: var(--mf-surface);
+  color: var(--mf-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.mf-view .mf-heatmap-tab.is-active {
+  border-color: var(--mf-accent);
+  background: var(--mf-accent-soft);
+  color: var(--mf-accent);
+}
+
+.mf-heatmap-grid {
+  display: grid;
+  grid-template-columns: repeat(15, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.mf-heatmap-grid.is-year {
+  grid-template-columns: repeat(26, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.mf-heatmap-cell {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 7px;
+  border-radius: 2px;
+  background: var(--mf-surface-2);
+}
+
+.mf-heatmap-cell.is-l1 {
+  background: color-mix(in srgb, var(--mf-green) 26%, var(--mf-surface-2));
+}
+
+.mf-heatmap-cell.is-l2 {
+  background: color-mix(in srgb, var(--mf-green) 50%, var(--mf-surface-2));
+}
+
+.mf-heatmap-cell.is-l3 {
+  background: color-mix(in srgb, var(--mf-green) 74%, var(--mf-surface-2));
+}
+
+.mf-heatmap-cell.is-l4 {
+  background: var(--mf-green);
+}
+
+.mf-heatmap-cell.is-today {
+  outline: 1.5px solid var(--mf-amber);
+  outline-offset: 0.5px;
+}
+
+.mf-heatmap-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  color: var(--mf-muted);
+  font-size: 10px;
+}
+
+.mf-heatmap-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mf-heatmap-legend .mf-heatmap-cell {
+  width: 9px;
+  height: 9px;
+}
+
+.mf-analytics-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--mf-line);
+}
+
+.mf-view .mf-leech-entry {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--mf-line);
+  border-radius: var(--mf-radius-sm);
+  background: var(--mf-surface-2);
+  color: var(--mf-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.mf-view .mf-leech-entry.has-leeches {
+  border-color: color-mix(in srgb, var(--mf-coral) 35%, var(--mf-line));
+  background: var(--mf-coral-soft);
+  color: var(--mf-coral);
+}
+
+.mf-leech-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.mf-leech-trend {
+  color: var(--mf-muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.mf-export-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mf-view .mf-export-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11px;
+  flex: 1 1 auto;
+}

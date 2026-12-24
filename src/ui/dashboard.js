@@ -83,6 +83,7 @@ function createDashboard(container, { onAction = () => {}, isMobile = false } = 
   let currentModel = null;
   let currentState = null;
   let menuOpen = false;
+  let heatmapRangeDays = 90;
 
   const dateEl = el('span', { cls: 'mf-date' });
   const demoPill = el('span', { cls: 'mf-demo-pill', text: copy.demoPill });
@@ -237,8 +238,8 @@ function createDashboard(container, { onAction = () => {}, isMobile = false } = 
       { label: '今日到期', value: counts.todayDue || 0, tone: counts.todayDue ? 'amber' : '', title: `${counts.todayDue || 0} 项今天到期` },
       { label: '新素材', value: counts.newItems || 0, tone: '', title: `${counts.newItems || 0} 条新素材` },
       model.srReady
-        ? { label: '卡片待复习', value: cardsDue, tone: cardsDue ? 'amber' : '', title: `共 ${counts.cards || 0} 张卡片` }
-        : { label: '卡片（需 SR）', value: '—', tone: '', title: '安装并启用 Spaced Repetition 后可复习卡片' },
+        ? { label: '卡片待复习', value: cardsDue, tone: cardsDue ? 'amber' : '', title: `共 ${counts.cards || 0} 张卡片（${model.analytics?.schedulerLabel || '当前卡片调度引擎'}）` }
+        : { label: '卡片待复习', value: '—', tone: '', title: '启用内置 FSRS 或 Spaced Repetition 引擎后可复习卡片' },
     ];
     const row = el('div', { cls: 'mf-stat-row' });
     for (const stat of stats) {
@@ -444,7 +445,7 @@ function createDashboard(container, { onAction = () => {}, isMobile = false } = 
       cls: `mf-prio is-${priorityTone(item.priority)}${editable ? ' is-editable' : ''}`,
       title: editable
         ? (item.priority == null ? '点击设置优先级' : `优先级 ${item.priority}（数字越小越优先）；点击修改`)
-        : '卡片优先级由 Spaced Repetition 管理',
+        : (item.dueTitle || '卡片由当前卡片调度引擎管理'),
       attrs: editable ? { role: 'button', tabindex: '0', 'aria-label': '修改优先级' } : null,
     }, [
       el('span', { cls: 'mf-prio-bar' }),
@@ -477,6 +478,194 @@ function createDashboard(container, { onAction = () => {}, isMobile = false } = 
     }
     meta.appendChild(icon('chevronRight', 15, 'mf-row-arrow'));
     row.appendChild(meta);
+    return row;
+  }
+
+  function formatPercent(rate) {
+    if (rate == null || !Number.isFinite(Number(rate))) return '—';
+    return `${(Number(rate) * 100).toFixed(1)}%`;
+  }
+
+  function renderRetentionCards(analytics) {
+    const retention = analytics && analytics.retention ? analytics.retention : null;
+    const trueRate = retention?.trueRetention?.rate ?? null;
+    const trueTotal = Number(retention?.trueRetention?.total) || 0;
+    const accRate = retention?.rates?.accuracy ?? null;
+    const totalReviews = Number(retention?.totalReviews) || 0;
+    const counts = retention?.counts || { again: 0, hard: 0, good: 0, easy: 0, passed: 0 };
+    const againPct = retention?.rates?.again != null ? formatPercent(retention.rates.again) : '—';
+
+    const wrap = el('div', { cls: 'mf-analytics-metrics', dataset: { role: 'retention-metrics' } });
+    const grid = el('div', { cls: 'mf-metric-grid' }, [
+      el('div', {
+        cls: 'mf-metric-card',
+        title: trueTotal > 0
+          ? `True Retention（排除新卡与学习卡）：通过 ${retention.trueRetention.passed} / 共 ${trueTotal} 次复习`
+          : '完成成熟复习卡片评分后开始计算留存率（自动排除新卡与学习卡）',
+      }, [
+        el('div', { cls: 'mf-metric-label', text: '真实留存率' }),
+        el('div', { cls: 'mf-metric-value', text: formatPercent(trueRate) }),
+        el('div', { cls: 'mf-metric-sub', text: trueTotal > 0 ? `排除新卡/学习卡 · 样本 ${trueTotal}` : '暂无成熟复习样本' }),
+      ]),
+      el('div', {
+        cls: 'mf-metric-card',
+        title: totalReviews > 0
+          ? `Hard/Good/Easy 共 ${counts.passed} 次，Again ${counts.again} 次（占比 ${againPct}）`
+          : '完成卡片评分后开始统计正确率',
+      }, [
+        el('div', { cls: 'mf-metric-label', text: '卡片正确率' }),
+        el('div', { cls: 'mf-metric-value', text: formatPercent(accRate) }),
+        el('div', { cls: 'mf-metric-sub', text: totalReviews > 0 ? `Again ${againPct} · 共 ${totalReviews} 次` : '暂无评分记录' }),
+      ]),
+    ]);
+    wrap.appendChild(grid);
+
+    if (totalReviews > 0) {
+      const dist = el('div', { cls: 'mf-rating-dist', attrs: { role: 'img', 'aria-label': '卡片评分分布' } });
+      const parts = [
+        ['again', 'Again', counts.again],
+        ['hard', 'Hard', counts.hard],
+        ['good', 'Good', counts.good],
+        ['easy', 'Easy', counts.easy],
+      ];
+      for (const [key, label, count] of parts) {
+        const pct = Math.round((count / totalReviews) * 100);
+        dist.appendChild(el('span', {
+          cls: `mf-rating-pill is-${key}`,
+          text: `${label} ${pct}%`,
+          title: `${label}：${count} 次（${pct}%）`,
+        }));
+      }
+      wrap.appendChild(dist);
+    }
+    return wrap;
+  }
+
+  function renderHeatmap(analytics, state) {
+    const activeDays = Number(state?.heatmapDays) === 365 || heatmapRangeDays === 365 ? 365 : 90;
+    const heatmap = activeDays === 365
+      ? (analytics?.heatmap365 || analytics?.heatmap || null)
+      : (analytics?.heatmap90 || analytics?.heatmap || null);
+    const cells = Array.isArray(heatmap?.cells) ? heatmap.cells : [];
+
+    const section = el('div', { cls: 'mf-heatmap-section', dataset: { role: 'study-heatmap', range: String(activeDays) } });
+    const head = el('div', { cls: 'mf-heatmap-head' }, [
+      el('span', { cls: 'mf-eyebrow', text: `学习热力图（近 ${activeDays} 天）` }),
+      el('div', { cls: 'mf-heatmap-tabs' }, [
+        el('button', {
+          cls: `mf-heatmap-tab${activeDays === 90 ? ' is-active' : ''}`,
+          text: '90 天',
+          attrs: { type: 'button', 'aria-pressed': String(activeDays === 90) },
+          dataset: { action: 'analytics-heatmap-range', days: '90' },
+        }),
+        el('button', {
+          cls: `mf-heatmap-tab${activeDays === 365 ? ' is-active' : ''}`,
+          text: '365 天',
+          attrs: { type: 'button', 'aria-pressed': String(activeDays === 365) },
+          dataset: { action: 'analytics-heatmap-range', days: '365' },
+        }),
+      ]),
+    ]);
+    section.appendChild(head);
+
+    if (cells.length) {
+      const grid = el('div', {
+        cls: `mf-heatmap-grid${activeDays === 365 ? ' is-year' : ''}`,
+        attrs: { role: 'img', 'aria-label': `近 ${activeDays} 天学习热力图，活跃 ${heatmap.activeDays || 0} 天，共 ${heatmap.totalReviews || 0} 次` },
+      });
+      for (const cell of cells) {
+        const level = Math.min(4, Math.max(0, Number(cell.level) || 0));
+        grid.appendChild(el('span', {
+          cls: `mf-heatmap-cell is-l${level}${cell.isToday ? ' is-today' : ''}`,
+          title: `${cell.date}：${cell.count} 次复习（主题 ${cell.topicCount || 0} · 卡片 ${cell.cardCount || 0}）`,
+          dataset: { date: cell.date, count: String(cell.count || 0) },
+        }));
+      }
+      section.appendChild(grid);
+      section.appendChild(el('div', { cls: 'mf-heatmap-foot' }, [
+        el('span', { cls: 'mf-heatmap-summary', text: `活跃 ${heatmap.activeDays || 0} 天 · 累计 ${heatmap.totalReviews || 0} 次` }),
+        el('span', { cls: 'mf-heatmap-legend', attrs: { 'aria-hidden': 'true' } }, [
+          el('span', { text: '少' }),
+          el('span', { cls: 'mf-heatmap-cell is-l0' }),
+          el('span', { cls: 'mf-heatmap-cell is-l1' }),
+          el('span', { cls: 'mf-heatmap-cell is-l2' }),
+          el('span', { cls: 'mf-heatmap-cell is-l3' }),
+          el('span', { cls: 'mf-heatmap-cell is-l4' }),
+          el('span', { text: '多' }),
+        ]),
+      ]));
+    } else {
+      section.appendChild(el('p', { cls: 'mf-panel-note', text: '产生复习事件日志后将在此显示学习热力图。' }));
+    }
+    return section;
+  }
+
+  function renderForecastSplit(model) {
+    const items = model.forecast || [];
+    const totals = model.analytics?.unifiedForecast?.totals || null;
+    const postponedSum = totals
+      ? (Number(totals.topicPostponedDueInWindow) || 0) + (Number(totals.topicPostponedHidden) || 0)
+      : items.reduce((sum, item) => sum + (Number(item.postponedCount) || 0), 0);
+    const idealTotal = totals
+      ? Number(totals.combinedIdealTotal) || 0
+      : items.reduce((sum, item) => sum + (Number(item.idealCount != null ? item.idealCount : item.count) || 0), 0);
+    const cardTotal = totals
+      ? (Number(totals.cardDueInWindow) || 0) + (Number(totals.cardOverdue) || 0) + (Number(totals.cardNew) || 0)
+      : items.reduce((sum, item) => sum + (Number(item.cardCount) || 0), 0);
+    const hasDualSignal = postponedSum > 0 || cardTotal > 0 || Boolean(totals);
+    if (!hasDualSignal) return null;
+
+    const pills = [
+      el('span', { cls: 'mf-split-pill is-ideal', text: `理想到期 ${idealTotal}` }),
+      el('span', {
+        cls: `mf-split-pill${postponedSum > 0 ? ' is-postponed' : ''}`,
+        text: `行政延期 ${postponedSum}`,
+      }),
+    ];
+    if (cardTotal > 0) {
+      pills.push(el('span', { cls: 'mf-split-pill is-card', text: `卡片 ${cardTotal}` }));
+    }
+    return el('div', { cls: 'mf-forecast-split', dataset: { role: 'forecast-split' } }, pills);
+  }
+
+  function renderAnalyticsActions(analytics) {
+    const leeches = analytics && analytics.leeches ? analytics.leeches : null;
+    const leechCount = Number(leeches?.count) || 0;
+    const trendDir = leeches?.trend?.direction || 'flat';
+    const trendLabel = trendDir === 'up' ? '上升' : (trendDir === 'down' ? '下降' : '平稳');
+
+    const row = el('div', { cls: 'mf-analytics-actions', dataset: { role: 'analytics-actions' } });
+    const leechBtn = el('button', {
+      cls: `mf-leech-entry${leechCount > 0 ? ' has-leeches' : ''}`,
+      attrs: { type: 'button', title: '查看并处理顽固错题（Leech）卡片' },
+      dataset: { action: 'analytics-open-leeches' },
+    }, [
+      icon('alert', 14),
+      el('span', { cls: 'mf-leech-title', text: `顽固错题 ${leechCount} 张` }),
+      leeches ? el('span', { cls: 'mf-leech-trend', text: `趋势：${trendLabel}` }) : null,
+      icon('chevronRight', 13, 'mf-leech-arrow'),
+    ]);
+    row.appendChild(leechBtn);
+
+    const exportGroup = el('div', { cls: 'mf-export-group' }, [
+      button({
+        label: '脱敏导出 JSON',
+        iconName: 'file',
+        variant: 'secondary',
+        action: 'analytics-export-json',
+        title: '仅导出 ID、日期、算法版本与数值指标，绝不含笔记正文或绝对路径',
+        className: 'mf-export-btn',
+      }),
+      button({
+        label: '导出 CSV',
+        iconName: 'file',
+        variant: 'subtle',
+        action: 'analytics-export-csv',
+        title: '导出脱敏复习事件 CSV（不含正文与本地路径）',
+        className: 'mf-export-btn',
+      }),
+    ]);
+    row.appendChild(exportGroup);
     return row;
   }
 
@@ -513,14 +702,19 @@ function createDashboard(container, { onAction = () => {}, isMobile = false } = 
       panel.appendChild(el('p', { cls: 'mf-panel-note', text: copy.rhythmEmpty }));
       panel.appendChild(el('div', { cls: 'mf-activity is-muted' }, [barChart(model.activity || [], { showValues: false, label: '近 14 天复习活动' })]));
     }
+    const split = renderForecastSplit(model);
     panel.appendChild(el('div', { cls: 'mf-rhythm-load' }, [
       el('div', { cls: 'mf-rhythm-load-head' }, [
         el('span', { cls: 'mf-eyebrow', text: copy.forecast }),
         el('span', { cls: 'mf-rhythm-load-total', text: copy.forecastTotal(forecastTotal) }),
       ]),
+      split,
       el('div', { cls: 'mf-forecast' }, [barChart(items, { showValues: true, label: '未来 7 天负荷' })]),
     ]));
     if (!forecastTotal) panel.appendChild(el('p', { cls: 'mf-panel-note', text: '未来 7 天没有安排。' }));
+    panel.appendChild(renderRetentionCards(model.analytics));
+    panel.appendChild(renderHeatmap(model.analytics, currentState));
+    panel.appendChild(renderAnalyticsActions(model.analytics));
     return panel;
   }
 
@@ -727,6 +921,12 @@ function createDashboard(container, { onAction = () => {}, isMobile = false } = 
       event.stopPropagation();
       toggleMenu();
       return;
+    }
+    if (action === 'analytics-heatmap-range') {
+      const nextDays = Number(target.dataset.days) === 365 ? 365 : 90;
+      heatmapRangeDays = nextDays;
+      if (currentState) currentState.heatmapDays = nextDays;
+      if (currentModel && currentState) renderBody(currentModel, currentState);
     }
     closeMenu();
     const data = { ...target.dataset };
