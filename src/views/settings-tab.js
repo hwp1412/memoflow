@@ -457,6 +457,14 @@ class MemoFlowSettingTab extends PluginSettingTab {
           this.display();
         }));
 
+    new Setting(section)
+      .setName('静默摘录（不弹窗）')
+      .setDesc('开启后，PDF 选区摘录、剪贴摘录与时间戳摘录会在后台直接完成，仅显示轻提示，不弹出「是否打开」确认框也不自动跳转新标签页（类似 SuperMemo Alt+X）。默认关闭。')
+      .addToggle(toggle => toggle.setValue(Boolean(settings.silent_extract)).onChange(value => {
+        settings.silent_extract = value;
+        save();
+      }));
+
     new Setting(section).setName('诊断').setHeading();
     new Setting(section)
       .setName('调试日志')

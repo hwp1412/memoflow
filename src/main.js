@@ -25,6 +25,7 @@ const { RefineEditorController } = require('./data/refine-editor.js');
 const { ConfirmActionModal } = require('./views/confirm-modal.js');
 const priorityCore = require('./data/priority.js');
 const cardCore = require('./data/card.js');
+const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
 const { resolveMobilePdfTarget } = require('./platform/pdf.js');
 
@@ -54,12 +55,17 @@ class MemoFlowPlugin extends BasePlugin {
     this.addCommand({
       id: 'memoflow-timestamp-extract',
       name: '生成时间戳摘录（选中 / 剪贴板）',
-      callback: () => this.createTimestampExtract({ fromSelection: true }),
+      callback: () => this.createTimestampExtract({ fromSelection: true, open: !this._isSilentExtractEnabled() }),
     });
     this.addCommand({
       id: 'memoflow-create-card',
       name: '从当前摘录制卡',
       callback: () => this.openCardDialog(),
+    });
+    this.addCommand({
+      id: 'memoflow-quick-cloze',
+      name: '原地一键挖空制卡（选中词句）',
+      callback: () => this.quickCloze(),
     });
     this.addCommand({
       id: 'memoflow-unified-review',
@@ -513,6 +519,9 @@ class MemoFlowPlugin extends BasePlugin {
         case 'create-card':
           await this.openCardDialog(file);
           return;
+        case 'quick-cloze':
+          await this.quickCloze(file);
+          return;
         case 'refine-extract':
           if (fm.type !== 'extract') {
             new Notice('原位精简只支持 Extract。');
@@ -607,7 +616,7 @@ class MemoFlowPlugin extends BasePlugin {
       }
     } catch (error) {
       console.error('[MemoFlow] reading action failed', action, error);
-      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'create-card': '制卡', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
+      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'create-card': '制卡', 'quick-cloze': '一键挖空', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
     } finally {
       this._syncReadingSurface();
     }
@@ -681,6 +690,7 @@ class MemoFlowPlugin extends BasePlugin {
         add('选区摘录并高亮', 'pdf-selection-extract');
         add('剪贴摘录（平板兜底）', 'clipboard-extract');
       } else {
+        add('原地一键挖空制卡', 'quick-cloze');
         add('从当前摘录制卡', 'create-card');
       }
       if (fm.type === 'extract') {
@@ -815,6 +825,9 @@ class MemoFlowPlugin extends BasePlugin {
       if (fm.type === 'extract') addButton('标记完成', 'mark-done');
       addButton('跳过', 'skip');
       addButton('剪贴摘录', 'clipboard-extract', '', '复制文字后在当前 Source/Extract 下生成子摘录（多级摘录）');
+      const quickClozeBtn = addButton('一键挖空', 'quick-cloze');
+      quickClozeBtn.title = '选中正文词句后原地一键生成 Cloze 填空卡（不弹窗、不离开当前笔记）';
+      quickClozeBtn.addEventListener('mousedown', event => event.preventDefault());
       addButton('制卡', 'create-card');
       if (fm.type === 'extract') addButton('精简', 'refine-extract');
       const postpone = addButton('延后');
@@ -1115,7 +1128,12 @@ class MemoFlowPlugin extends BasePlugin {
     return created;
   }
 
+  _isSilentExtractEnabled() {
+    return Boolean(this.settings?.misc?.silent_extract);
+  }
+
   _promptOpenExtract(file) {
+    if (this._isSilentExtractEnabled()) return;
     new ExtractOpenModal(this.app, {
       file,
       onOpenFile: async target => {
@@ -1431,6 +1449,99 @@ class MemoFlowPlugin extends BasePlugin {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
       await leaf.view?.refresh?.();
     }
+  }
+
+  _posToOffset(editor, content, pos) {
+    if (editor && typeof editor.posToOffset === 'function') return editor.posToOffset(pos);
+    const lines = String(content || '').split('\n');
+    const targetLine = Math.max(0, Math.min(lines.length - 1, Number(pos?.line) || 0));
+    let offset = 0;
+    for (let i = 0; i < targetLine; i++) offset += lines[i].length + 1;
+    return offset + Math.max(0, Number(pos?.ch) || 0);
+  }
+
+  async quickCloze(fileOverride = null) {
+    const file = fileOverride || this.app.workspace.getActiveFile();
+    if (!file) {
+      new Notice('请先打开来源或摘录笔记，并选中要挖空的词句。', 5000);
+      return null;
+    }
+    if (file.extension === 'pdf') {
+      new Notice('PDF 页面暂不支持直接一键挖空；请先「选区摘录」生成摘录笔记后再一键挖空。', 6000);
+      return null;
+    }
+    if (file.extension !== 'md') {
+      new Notice('只能从 Markdown 来源或摘录笔记一键挖空。', 5000);
+      return null;
+    }
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    if (!fm || (fm.type !== 'source' && fm.type !== 'extract')) {
+      new Notice('只能从来源或摘录笔记一键挖空。', 5000);
+      return null;
+    }
+
+    const activeView = this.app.workspace.getActiveViewOfType?.(MarkdownView);
+    const view = activeView?.file?.path === file.path
+      ? activeView
+      : (this.app.workspace.getLeavesOfType?.('markdown') || [])
+        .map(leaf => leaf.view)
+        .find(candidate => candidate?.file?.path === file.path) || null;
+
+    let content = null;
+    let fromOffset = null;
+    let toOffset = null;
+
+    const editorSelection = view?.editor?.getSelection?.() || '';
+    if (editorSelection) {
+      content = String(view.editor.getValue());
+      fromOffset = this._posToOffset(view.editor, content, view.editor.getCursor('from'));
+      toOffset = this._posToOffset(view.editor, content, view.editor.getCursor('to'));
+    } else {
+      const domSel = globalThis.window?.getSelection?.();
+      const domText = domSel && !domSel.isCollapsed ? String(domSel.toString() || '') : '';
+      const anchorNode = domSel?.anchorNode || null;
+      const inView = !view?.contentEl
+        || typeof view.contentEl.contains !== 'function'
+        || !anchorNode
+        || view.contentEl.contains(anchorNode);
+      if (domText && inView) {
+        content = await this.app.vault.cachedRead(file);
+        const located = quickClozeCore.findUniqueSelectionOffsets(content, domText);
+        if (!located.ok) {
+          new Notice(located.message, 6000);
+          return null;
+        }
+        fromOffset = located.fromOffset;
+        toOffset = located.toOffset;
+      }
+    }
+
+    if (content == null || fromOffset == null || toOffset == null) {
+      new Notice('请先选中要挖空的词句，再执行一键挖空。', 5000);
+      return null;
+    }
+
+    const built = quickClozeCore.buildQuickClozeFromDocument({ content, fromOffset, toOffset });
+    if (!built.ok) {
+      new Notice(built.message, 6000);
+      return null;
+    }
+
+    const validated = cardCore.validateCardInput({ format: 'cloze', question: built.question });
+    if (!validated.ok) {
+      new Notice(validated.message, 6000);
+      return null;
+    }
+
+    const created = await this._createSpacedRepetitionCard(file, {
+      format: 'cloze',
+      question: validated.value.question,
+    });
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    const preview = built.selected.length > 24 ? `${built.selected.slice(0, 24)}…` : built.selected;
+    const srSuffix = this.isSpacedRepetitionReady() ? '' : '（启用 Spaced Repetition 后才能复习）';
+    new Notice(`已生成挖空卡：${created.name} · [${preview}]${srSuffix}`, 6000);
+    return created;
   }
 
   async openCardDialog(file = this.app.workspace.getActiveFile()) {
