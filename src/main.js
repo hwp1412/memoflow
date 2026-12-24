@@ -23,6 +23,11 @@ const { EPUB_VIEW_TYPE, MemoFlowEpubView } = require('./views/epub-view.js');
 const { createDefaultSourceRegistry, locator: sourceLocator } = require('./sources/index.js');
 const htmlImport = require('./data/html-import.js');
 const epubReader = require('./data/epub-reader.js');
+const conceptCore = require('./data/concept.js');
+const batchOps = require('./data/batch-ops.js');
+const neuralReview = require('./data/neural-review.js');
+const durationCalibration = require('./data/duration-calibration.js');
+const { SpreadPriorityModal } = require('./views/spread-priority-modal.js');
 const { RefinePreviewModal } = require('./views/refine-modal.js');
 const { RefineHistoryModal, formatTime } = require('./views/refine-history-modal.js');
 const { RefineRestoreModal } = require('./views/refine-restore-modal.js');
@@ -48,6 +53,7 @@ class MemoFlowPlugin extends BasePlugin {
     this._pdfEventBusCleanups = new Map();
     this._epubPageSaveTimers = new Map();
     this._activePdfCropCleanup = null;
+    this._activeTopicSession = null;
     this.applyUiTheme();
     this.addSettingTab(new MemoFlowSettingTab(this.app, this));
 
@@ -124,6 +130,26 @@ class MemoFlowPlugin extends BasePlugin {
       id: 'memoflow-open-epub',
       name: '打开当前来源的 EPUB 阅读器',
       callback: () => this.openEpub(),
+    });
+    this.addCommand({
+      id: 'memoflow-neural-review',
+      name: '开始双链联想复习（Neural Review）',
+      callback: () => this.startNeuralReview(),
+    });
+    this.addCommand({
+      id: 'memoflow-spread-priority',
+      name: '分支优先级重分布（Spread Priority）',
+      callback: () => this.openSpreadPriorityDialog(),
+    });
+    this.addCommand({
+      id: 'memoflow-concept-study',
+      name: '按当前 Concept 概念专注学习',
+      callback: () => this.startConceptStudy(),
+    });
+    this.addCommand({
+      id: 'memoflow-calibration-report',
+      name: '查看真实耗时与预算校准建议',
+      callback: () => this.showCalibrationReport(),
     });
     this.addCommand({
       id: 'memoflow-refine-extract',
@@ -248,6 +274,10 @@ class MemoFlowPlugin extends BasePlugin {
     return this._runActionMenu(MENU_LABELS.advancedTitle, [
       { label: '恢复当前主题（重新激活）…', run: () => this.reactivateCurrent() },
       { label: MENU_LABELS.advanced[0], run: () => this.subsetReview() },
+      { label: '开始双链联想复习（Neural Review）', run: () => this.startNeuralReview() },
+      { label: '按当前 Concept 概念专注学习', run: () => this.startConceptStudy() },
+      { label: '分支优先级重分布（Spread Priority）', run: () => this.openSpreadPriorityDialog() },
+      { label: '查看真实耗时与预算校准建议', run: () => this.showCalibrationReport() },
       { label: MENU_LABELS.advanced[1], run: () => this.mercy() },
       { label: '撤销上次过载处理（Mercy）', run: () => this.undoLastMercy() },
       { label: MENU_LABELS.advanced[2], run: () => this.postponeSubtree() },
@@ -655,6 +685,7 @@ class MemoFlowPlugin extends BasePlugin {
           }
           const graded = await this._gradeTopic(file, fm, this._todayKey());
           if (!graded) return;
+          this._recordActiveTopicDuration(file, fm);
           await this._openNextSessionTarget(next);
           return;
         }
@@ -965,6 +996,7 @@ class MemoFlowPlugin extends BasePlugin {
       }
       this._syncReadingHeaderActions();
       this._syncPdfHeaderActions();
+      this._trackActiveTopicOpen();
     } catch (error) {
       console.error('[MemoFlow] could not sync reading surface', error);
     }
@@ -2025,6 +2057,167 @@ class MemoFlowPlugin extends BasePlugin {
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
     new Notice(`已按 EPUB 目录拆出 ${created} 个章节${skipped.length ? `（跳过 ${skipped.length} 章）` : ''}。`, 8000);
     return { created, failed: 0, skipped: skipped.length, failures: [] };
+  }
+
+  _trackActiveTopicOpen() {
+    try {
+      const active = this.app.workspace.getActiveFile?.();
+      if (!active || active.extension !== 'md') return;
+      const fm = this.app.metadataCache.getFileCache(active)?.frontmatter;
+      if (!fm || (fm.type !== 'source' && fm.type !== 'extract')) return;
+      if (this._activeTopicSession?.path === active.path) return;
+      this._activeTopicSession = {
+        path: active.path,
+        kind: fm.type,
+        startedAt: Date.now(),
+      };
+    } catch { /* ignore tracking failure */ }
+  }
+
+  _recordActiveTopicDuration(file, fm, nowMs = Date.now()) {
+    if (!file || !fm || (fm.type !== 'source' && fm.type !== 'extract')) return false;
+    const session = this._activeTopicSession;
+    if (!session || session.path !== file.path) return false;
+    const elapsedSec = Math.round((nowMs - session.startedAt) / 1000);
+    this._activeTopicSession = null;
+    const nextStats = durationCalibration.recordTopicDuration(this.settings?.calibration, {
+      kind: fm.type,
+      seconds: elapsedSec,
+    });
+    if (!this.settings) this.settings = {};
+    this.settings.calibration = nextStats;
+    if (typeof this.saveSettings === 'function') {
+      Promise.resolve(this.saveSettings()).catch(() => {});
+    }
+    return true;
+  }
+
+  showCalibrationReport() {
+    const budget = Number(
+      this.settings?.queueConfig?.dailyBudgetMinutes
+      ?? this.settings?.queueBudgetMinutes
+      ?? 30,
+    ) || 30;
+    const summary = durationCalibration.computeCalibrationSummary(this.settings?.calibration, {
+      currentDailyBudget: budget,
+    });
+    new Notice(summary.summaryText, 12000);
+    return summary;
+  }
+
+  async startNeuralReview(seedFileOverride = null) {
+    const seed = seedFileOverride || this.app.workspace.getActiveFile?.();
+    if (!seed || seed.extension !== 'md') {
+      new Notice('请先打开一篇来源、摘录或卡片笔记作为联想复习起点。', 6000);
+      return null;
+    }
+    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const resolvedLinks = this.app.metadataCache?.resolvedLinks || {};
+    const today = typeof this._mfUs1IsoTodayFrom === 'function'
+      ? this._mfUs1IsoTodayFrom(this._todayKey())
+      : this._todayKey();
+    const plan = neuralReview.planNeuralReviewQueue({
+      seedPath: seed.path,
+      rows,
+      resolvedLinks,
+      maxItems: 15,
+      maxDepth: 3,
+      today,
+    });
+    if (!plan.items.length) {
+      new Notice(`未找到与「${seed.basename}」关联的其他学习项（可通过双链、父子来源或共同标签建立关联）。`, 7000);
+      return null;
+    }
+    await this.buildSubsetSession(plan.items.map(item => item.path), {
+      openFirst: true,
+      label: `联想复习 · ${seed.basename}`,
+    });
+    return plan;
+  }
+
+  async startConceptStudy(conceptFileOverride = null) {
+    const active = conceptFileOverride || this.app.workspace.getActiveFile?.();
+    if (!active || active.extension !== 'md') {
+      new Notice('请先打开一个 Concept 分类笔记或隶属于它的来源/摘录。', 6000);
+      return null;
+    }
+    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const fm = this.app.metadataCache.getFileCache(active)?.frontmatter;
+    let conceptFile = null;
+    if (fm?.type === 'category') {
+      conceptFile = active;
+    } else {
+      const inherited = conceptCore.resolveInheritedConcept({ file: active, rows });
+      if (inherited?.conceptPath) {
+        conceptFile = this._fileByPath(inherited.conceptPath);
+      }
+    }
+    if (!conceptFile) {
+      new Notice('当前笔记未归属任何 Concept 分类节点；请先在知识树中将其移入某个分类下。', 7000);
+      return null;
+    }
+    const paths = conceptCore.collectConceptSubtreePaths({ conceptFile, rows });
+    if (!paths.length) {
+      new Notice(`Concept「${conceptFile.basename}」下暂无可学习的活跃条目。`, 6000);
+      return null;
+    }
+    await this.buildSubsetSession(paths, {
+      openFirst: true,
+      label: `Concept · ${conceptFile.basename}`,
+    });
+    return paths;
+  }
+
+  async openSpreadPriorityDialog(rootFileOverride = null) {
+    const rootFile = rootFileOverride || this.app.workspace.getActiveFile?.();
+    if (!rootFile || rootFile.extension !== 'md') {
+      new Notice('请先打开一个分类、来源或摘录笔记作为重分布根节点。', 6000);
+      return null;
+    }
+    const fm = this.app.metadataCache.getFileCache(rootFile)?.frontmatter;
+    if (!fm || !['category', 'source', 'extract'].includes(fm.type)) {
+      new Notice('只能对分类、来源或摘录分支执行优先级重分布。', 6000);
+      return null;
+    }
+    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const items = batchOps.collectSubtreeTopics({
+      rootFile,
+      rows,
+      includeRoot: fm.type !== 'category',
+    });
+    if (!items.length) {
+      new Notice(`分支「${rootFile.basename}」下没有可调整优先级的活跃阅读主题。`, 6000);
+      return null;
+    }
+    new SpreadPriorityModal(this.app, {
+      rootTitle: rootFile.basename,
+      items,
+      onConfirm: plan => this._applyPrioritySpreadPlan(plan),
+    }).open();
+    return items;
+  }
+
+  async _applyPrioritySpreadPlan(plan = []) {
+    const changed = (Array.isArray(plan) ? plan : []).filter(entry => entry && entry.changed);
+    let applied = 0;
+    let failed = 0;
+    for (const entry of changed) {
+      const file = this._fileByPath(entry.path);
+      if (!file) { failed += 1; continue; }
+      try {
+        const outcome = await this.setPriorityFile(file, entry.toPriority, { quiet: true });
+        if (!outcome || outcome.status === 'applied' || outcome.status === 'duplicate' || outcome.status === 'legacy') {
+          applied += 1;
+        } else {
+          failed += 1;
+        }
+      } catch {
+        failed += 1;
+      }
+    }
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    new Notice(`分支优先级重分布完成：已更新 ${applied} 项${failed ? `，失败 ${failed} 项` : ''}。`, 7000);
+    return { applied, failed };
   }
 
   async _executePdfTocSplit(sourceFile, fm, chapters, totalPages) {
