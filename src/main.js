@@ -28,6 +28,7 @@ const batchOps = require('./data/batch-ops.js');
 const neuralReview = require('./data/neural-review.js');
 const durationCalibration = require('./data/duration-calibration.js');
 const vaultMigration = require('./data/vault-migration.js');
+const { EntityIdentityIndex, createIdentityIndexBridge } = require('./data/identity-index.js');
 const fsrs = require('./fsrs/index.js');
 const { SpreadPriorityModal } = require('./views/spread-priority-modal.js');
 const { MigrationWizardModal } = require('./views/migration-wizard-modal.js');
@@ -57,6 +58,8 @@ class MemoFlowPlugin extends BasePlugin {
     this._epubPageSaveTimers = new Map();
     this._activePdfCropCleanup = null;
     this._activeTopicSession = null;
+    this.identityIndex = new EntityIdentityIndex();
+    this._identityBridge = createIdentityIndexBridge({ app: this.app, plugin: this, index: this.identityIndex });
     this.applyUiTheme();
     this.addSettingTab(new MemoFlowSettingTab(this.app, this));
 
@@ -196,13 +199,25 @@ class MemoFlowPlugin extends BasePlugin {
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this._syncReadingSurface()));
     this.registerEvent(this.app.workspace.on('layout-change', () => this._syncReadingSurface()));
     if (typeof this.app.metadataCache?.on === 'function') {
-      this.registerEvent(this.app.metadataCache.on('changed', () => this._schedulePdfHighlightSync()));
+      this.registerEvent(this.app.metadataCache.on('changed', file => {
+        this._identityBridge?.onMetadataChanged(file);
+        this._schedulePdfHighlightSync();
+      }));
     }
     if (typeof this.app.vault?.on === 'function') {
-      this.registerEvent(this.app.vault.on('delete', () => this._schedulePdfHighlightSync()));
-      this.registerEvent(this.app.vault.on('rename', () => this._schedulePdfHighlightSync()));
+      this.registerEvent(this.app.vault.on('delete', file => {
+        this._identityBridge?.onDelete(file);
+        this._schedulePdfHighlightSync();
+      }));
+      this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+        this._identityBridge?.onRename(file, oldPath);
+        this._schedulePdfHighlightSync();
+      }));
     }
-    this.app.workspace.onLayoutReady(() => this._syncReadingSurface());
+    this.app.workspace.onLayoutReady(() => {
+      this._identityBridge?.syncFromRows();
+      this._syncReadingSurface();
+    });
   }
 
   isSpacedRepetitionReady() {
@@ -2253,123 +2268,63 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   _migrationBackupDir() {
-    const id = this.manifest?.id || 'memoflow';
-    return `.obsidian/plugins/${id}/migration-backups`;
+    return vaultMigration.migrationBackupDirFor(this);
   }
 
-  async _readMigrationSnapshots() {
-    const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
-      .filter(row => row?.tfile && (row.fm?.type === 'source' || row.fm?.type === 'extract'));
-    const snapshots = [];
-    for (const row of rows) {
-      const content = await this.app.vault.read(row.tfile);
-      snapshots.push({
-        path: row.tfile.path,
-        basename: row.tfile.basename || row.tfile.path,
-        content,
-        frontmatter: row.fm,
-      });
+  async cleanupOrphanedCardStates(options = {}) {
+    if (!this._identityBridge) {
+      this.identityIndex = this.identityIndex || new EntityIdentityIndex();
+      this._identityBridge = createIdentityIndexBridge({ app: this.app, plugin: this, index: this.identityIndex });
     }
-    return snapshots;
+    return this._identityBridge.cleanupOrphanedCardStates(options);
   }
 
   async previewVaultMigration() {
-    const snapshots = await this._readMigrationSnapshots();
-    const dateFormat = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
-    return vaultMigration.planVaultMigration({ snapshots, dateFormat });
+    return vaultMigration.previewPluginVaultMigration(this);
   }
 
   async openMigrationWizard() {
     const preview = await this.previewVaultMigration();
-    let lastBackup = null;
-    const backupPath = this.settings?.last_migration_backup_path;
-    if (backupPath && typeof this.app.vault.adapter?.read === 'function') {
-      try {
-        lastBackup = JSON.parse(await this.app.vault.adapter.read(backupPath));
-      } catch {
-        lastBackup = null;
-      }
-    }
+    const lastBackup = await vaultMigration.readLastPluginMigrationBackup(this);
     new MigrationWizardModal(this.app, {
       preview,
       lastBackup,
-      onExecute: plan => this.executeVaultMigration(plan),
+      onExecute: (plan, cardPlan) => this.executeVaultMigration(plan, cardPlan),
       onRollback: () => this.rollbackLastVaultMigration(),
     }).open();
     return preview;
   }
 
-  async executeVaultMigration(plan) {
-    const batchId = `mig-${Date.now()}`;
-    const backupDir = this._migrationBackupDir();
-    const backupPath = `${backupDir}/${batchId}.json`;
-    const adapter = this.app.vault.adapter;
-    const saveBackup = async backup => {
-      if (typeof adapter?.mkdir === 'function') {
-        try { await adapter.mkdir(backupDir); } catch { /* may already exist */ }
-      }
-      await adapter.write(backupPath, JSON.stringify(backup, null, 2));
-      if (!this.settings) this.settings = {};
-      this.settings.last_migration_backup_path = backupPath;
-      if (typeof this.saveSettings === 'function') await this.saveSettings();
-    };
-
-    const result = await vaultMigration.executeControlledMigration({
-      plan,
-      batchId,
-      readFile: async p => {
-        const f = this._fileByPath(p);
-        if (!f) throw new Error(`找不到文件：${p}`);
-        return this.app.vault.read(f);
-      },
-      writeFile: async (p, content) => {
-        const f = this._fileByPath(p);
-        if (!f) throw new Error(`找不到文件：${p}`);
-        await this.app.vault.modify(f, content);
-      },
-      saveBackup,
-    });
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+  async executeVaultMigration(plan, cardPlan = null) {
+    const result = await vaultMigration.executePluginVaultMigration(this, plan, cardPlan);
+    const totalApplied = (result.applied || 0) + (result.cardApplied || 0);
+    const totalConflicts = (result.conflicts || 0) + (result.cardConflicts || 0);
+    const totalFailed = (result.failed || 0) + (result.cardFailed || 0);
+    const storeSuffix = result.storeKeysMigrated ? `，迁移 ${result.storeKeysMigrated} 条 FSRS 进度` : '';
+    const rollbackSuffix = result.rolledBackOnFailure ? '（写入失败，已自动回滚确保无半写入）' : '（备份已保存）';
     new Notice(
-      `迁移完成：已更新 ${result.applied} 篇${result.conflicts ? `，冲突跳过 ${result.conflicts} 篇` : ''}${result.failed ? `，失败 ${result.failed} 篇` : ''}（备份已保存）。`,
+      `迁移完成：已更新 ${totalApplied} 篇${storeSuffix}${totalConflicts ? `，冲突跳过 ${totalConflicts} 篇` : ''}${totalFailed ? `，失败 ${totalFailed} 篇` : ''}${rollbackSuffix}。`,
       9000,
     );
     return result;
   }
 
   async rollbackLastVaultMigration() {
-    const backupPath = this.settings?.last_migration_backup_path;
-    if (!backupPath || typeof this.app.vault.adapter?.read !== 'function') {
+    const outcome = await vaultMigration.rollbackPluginVaultMigration(this);
+    if (outcome.missingBackup) {
       new Notice('没有可回滚的迁移备份记录。', 6000);
       return null;
     }
-    let backup = null;
-    try {
-      backup = JSON.parse(await this.app.vault.adapter.read(backupPath));
-    } catch (error) {
-      new Notice(`读取迁移备份失败：${error.message || '未知错误'}`, 7000);
+    if (outcome.readError) {
+      new Notice(`读取迁移备份失败：${outcome.readError.message || '未知错误'}`, 7000);
       return null;
     }
-    const result = await vaultMigration.rollbackControlledMigration({
-      backup,
-      readFile: async p => {
-        const f = this._fileByPath(p);
-        if (!f) throw new Error(`找不到文件：${p}`);
-        return this.app.vault.read(f);
-      },
-      writeFile: async (p, content) => {
-        const f = this._fileByPath(p);
-        if (!f) throw new Error(`找不到文件：${p}`);
-        await this.app.vault.modify(f, content);
-      },
-    });
-    if (result.conflicts === 0 && result.failed === 0 && this.settings) {
-      delete this.settings.last_migration_backup_path;
-      if (typeof this.saveSettings === 'function') await this.saveSettings();
-    }
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    const result = outcome.result;
+    const totalRestored = (result.restored || 0) + (result.cardRestored || 0);
+    const totalConflicts = (result.conflicts || 0) + (result.cardConflicts || 0) + (result.storeConflicts || 0);
+    const totalFailed = (result.failed || 0) + (result.cardFailed || 0);
     new Notice(
-      `回滚完成：已恢复 ${result.restored} 篇${result.conflicts ? `，保护已修改文件 ${result.conflicts} 篇` : ''}${result.failed ? `，失败 ${result.failed} 篇` : ''}。`,
+      `回滚完成：已恢复 ${totalRestored} 篇${result.storeKeysRestored ? `（含 ${result.storeKeysRestored} 条 FSRS 进度）` : ''}${totalConflicts ? `，保护已修改项 ${totalConflicts} 条` : ''}${totalFailed ? `，失败 ${totalFailed} 篇` : ''}。`,
       9000,
     );
     return result;
