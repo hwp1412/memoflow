@@ -179,7 +179,7 @@ test('Bases view registers when API is available, displays FSRS/Topic study meta
       metadataCache: { getFileCache: f => ({ frontmatter: fms.get(f.path) }) },
     },
     settings: {
-      cards: { engine: 'fsrs', leechThreshold: 8 },
+      cards: { engine: 'fsrs', leech_threshold: 4 },
       fsrs_store: {
         [`${cardId}::c1`]: {
           state: 'review',
@@ -187,7 +187,7 @@ test('Bases view registers when API is available, displays FSRS/Topic study meta
           difficulty: 6.4,
           stability: 12.5,
           reps: 9,
-          lapses: 8,
+          lapses: 4,
           lastReview: '2026-12-20',
           lastRating: 1,
         },

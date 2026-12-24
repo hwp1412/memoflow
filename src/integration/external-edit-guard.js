@@ -279,10 +279,22 @@ class ExternalEditGuard {
   // self-written so projection updates do not trigger false external-edit warnings.
   markInternalWrite(path, nextFm = null) {
     const key = this._norm(path);
-    if (!key) return;
+    if (!key) return null;
+    const prevSnapshot = this._snapshots.has(key) ? this._snapshots.get(key) : null;
     this._suppressedPaths.add(key);
     if (nextFm && typeof nextFm === 'object') {
       this._snapshots.set(key, shallowCloneFm(nextFm));
+    }
+    return prevSnapshot;
+  }
+
+  clearInternalWrite(path, restoreSnapshot = undefined) {
+    const key = this._norm(path);
+    if (!key) return;
+    this._suppressedPaths.delete(key);
+    if (restoreSnapshot !== undefined) {
+      if (restoreSnapshot === null) this._snapshots.delete(key);
+      else this._snapshots.set(key, shallowCloneFm(restoreSnapshot));
     }
   }
 

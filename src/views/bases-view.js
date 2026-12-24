@@ -196,7 +196,8 @@ function buildBasesStudyRow({
   const effectiveMode = mode
     || (plugin && typeof plugin._mfUs1EffectiveMode === 'function' ? plugin._mfUs1EffectiveMode() : 'unified');
   const activeFsrsStore = fsrsStore || plugin?.settings?.fsrs_store || {};
-  const leechThreshold = Number(plugin?.settings?.cards?.leechThreshold) || fsrsEngine.DEFAULT_LEECH_THRESHOLD;
+  const rawThreshold = plugin?.settings?.cards?.leech_threshold ?? plugin?.settings?.cards?.leechThreshold;
+  const leechThreshold = Number(rawThreshold) || fsrsEngine.DEFAULT_LEECH_THRESHOLD;
 
   const hierarchy = {
     mfId: typeof effectiveFm.mf_id === 'string' ? effectiveFm.mf_id : null,

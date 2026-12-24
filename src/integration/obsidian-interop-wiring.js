@@ -9,6 +9,7 @@ const { createDefaultSourceRegistry, locator: sourceLocator } = require('../sour
 const {
   collectCardStatesForNote,
   computeCardNoteProjection,
+  projectionDiffers,
   syncCardNoteProperties,
   syncCardNotesBatch,
 } = require('./properties-sync.js');
@@ -75,7 +76,8 @@ function attachObsidianInterop(plugin, { obsidianModule = null, onExternalEditDi
         notePath: file.path,
       });
     const schedulerId = plugin.settings?.cards?.engine === 'sr' ? 'spaced-repetition' : 'builtin-fsrs';
-    const leechThreshold = Number(plugin.settings?.cards?.leechThreshold) || 8;
+    const rawThreshold = plugin.settings?.cards?.leech_threshold ?? plugin.settings?.cards?.leechThreshold;
+    const leechThreshold = Number(rawThreshold) || 8;
     const effectiveToday = todayIso || (typeof plugin._fsrsTodayIso === 'function' ? plugin._fsrsTodayIso() : null);
     const projection = computeCardNoteProjection({
       cardStates: states,
@@ -83,8 +85,23 @@ function attachObsidianInterop(plugin, { obsidianModule = null, onExternalEditDi
       schedulerId,
       leechThreshold,
     });
-    if (!dryRun) externalEditGuard.markInternalWrite(file.path, { ...fm, ...projection });
-    return syncCardNoteProperties({ app: plugin.app, file, projection, dryRun });
+
+    const willAttemptWrite = !dryRun && (!fm.type || fm.type === 'card') && projectionDiffers(fm, projection);
+    if (!willAttemptWrite) {
+      return syncCardNoteProperties({ app: plugin.app, file, projection, dryRun });
+    }
+
+    const prevSnapshot = externalEditGuard.markInternalWrite(file.path, { ...fm, ...projection });
+    try {
+      const res = await syncCardNoteProperties({ app: plugin.app, file, projection, dryRun });
+      if (!res?.written) {
+        externalEditGuard.clearInternalWrite(file.path, prevSnapshot);
+      }
+      return res;
+    } catch (error) {
+      externalEditGuard.clearInternalWrite(file.path, prevSnapshot);
+      throw error;
+    }
   };
 
   plugin.syncCardNotesProjectionBatch = async (entries, options = {}) => syncCardNotesBatch({

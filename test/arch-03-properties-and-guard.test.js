@@ -227,3 +227,101 @@ test('ExternalEditGuard accepts valid Properties/Bases edits and reports invalid
   listeners.get('vault:delete')(renamed);
   assert.deepEqual(guard.getDiagnostics(renamed.path), []);
 });
+
+test('obsidian-interop-wiring honors settings.cards.leech_threshold and never leaks suppression on UNCHANGED/failed syncs', async () => {
+  const { attachObsidianInterop } = require('../src/integration/obsidian-interop-wiring.js');
+  const listeners = new Map();
+  const cardFile = { path: 'Cards/Synced.md', extension: 'md' };
+  const topicFile = { path: 'Sources/Topic.md', extension: 'md' };
+  let failProcess = false;
+
+  const fmByPath = new Map([
+    [cardFile.path, {
+      type: 'card',
+      status: 'active',
+      priority: 50,
+      mf_id: NOTE_UUID,
+      mf_card_count: 1,
+      mf_card_due: '2026-12-25',
+      mf_card_lapses: 4,
+      mf_is_leech: true,
+      mf_card_reps: 5,
+      mf_scheduler: 'builtin-fsrs',
+    }],
+    [topicFile.path, {
+      type: 'source',
+      status: 'active',
+      priority: 30,
+      mf_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    }],
+  ]);
+
+  const plugin = {
+    settings: {
+      cards: { engine: 'fsrs', leech_threshold: 4 },
+      fsrs_store: {
+        [`${NOTE_UUID}::c1`]: { state: 'review', due: '2026-12-25', reps: 5, lapses: 4 },
+      },
+    },
+    _fsrsTodayIso: () => '2026-12-24',
+    registerEvent: () => {},
+    app: {
+      metadataCache: {
+        on: (evt, fn) => { listeners.set(`meta:${evt}`, fn); return { evt }; },
+        getFileCache: f => ({ frontmatter: fmByPath.get(f?.path) }),
+      },
+      vault: {
+        on: (evt, fn) => { listeners.set(`vault:${evt}`, fn); return { evt }; },
+        getAbstractFileByPath: () => null,
+      },
+      fileManager: {
+        processFrontMatter: async (file, fn) => {
+          if (failProcess) throw new Error('disk write failed');
+          fn(fmByPath.get(file.path));
+        },
+      },
+      workspace: {},
+    },
+  };
+
+  const wired = attachObsidianInterop(plugin, { obsidianModule: {} });
+  wired.externalEditGuard.seedSnapshot(cardFile.path, fmByPath.get(cardFile.path));
+  wired.externalEditGuard.seedSnapshot(topicFile.path, fmByPath.get(topicFile.path));
+
+  // 1. Custom leech_threshold: 4 marks 4 lapses as leech -> matches existing FM -> UNCHANGED (no write)
+  const unchangedRes = await plugin.syncCardNoteProjection(cardFile);
+  assert.equal(unchangedRes.ok, true);
+  assert.equal(unchangedRes.skipped, true);
+  assert.equal(unchangedRes.code, 'UNCHANGED');
+  assert.equal(unchangedRes.projection.mf_is_leech, true);
+
+  // Immediately after UNCHANGED sync, invalid external edit MUST still trigger diagnostics (no leaked suppression!)
+  listeners.get('meta:changed')(cardFile, '', {
+    frontmatter: { ...fmByPath.get(cardFile.path), priority: 999, mf_id: 'corrupted-id' },
+  });
+  const cardCodes = plugin.getExternalEditDiagnostics(cardFile.path).map(d => d.code);
+  assert.ok(cardCodes.includes('INVALID_PRIORITY'));
+  assert.ok(cardCodes.includes('IMMUTABLE_FIELD_CHANGED'));
+
+  // 2. Non-card refusal (E_NOT_CARD_NOTE) does not leak suppression either
+  const refusedRes = await plugin.syncCardNoteProjection(topicFile);
+  assert.equal(refusedRes.ok, false);
+  assert.equal(refusedRes.code, 'E_NOT_CARD_NOTE');
+  listeners.get('meta:changed')(topicFile, '', {
+    frontmatter: { ...fmByPath.get(topicFile.path), priority: 0 },
+  });
+  assert.ok(plugin.getExternalEditDiagnostics(topicFile.path).some(d => d.code === 'INVALID_PRIORITY'));
+
+  // 3. Thrown error during processFrontMatter restores snapshot and clears suppression
+  failProcess = true;
+  plugin.settings.fsrs_store[`${NOTE_UUID}::c1`].reps = 6;
+  await assert.rejects(() => plugin.syncCardNoteProjection(cardFile), /disk write failed/);
+  failProcess = false;
+  wired.externalEditGuard.clearDiagnostics(cardFile.path);
+  listeners.get('meta:changed')(cardFile, '', {
+    frontmatter: { ...fmByPath.get(cardFile.path), priority: -5 },
+  });
+  assert.ok(plugin.getExternalEditDiagnostics(cardFile.path).some(d => d.code === 'INVALID_PRIORITY'));
+
+  wired.dispose();
+});
