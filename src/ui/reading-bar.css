@@ -409,3 +409,50 @@ body.mf-theme-paper-ink .mf-reading-bar {
   font-size: 13px;
   line-height: 1.7;
 }
+
+/* Native PDF highlight overlay (non-destructive; never modifies the PDF binary). */
+.mf-pdf-hl-count {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border, #d0d7de);
+  background: var(--background-primary, #ffffff);
+  color: var(--text-muted, #656d76);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mf-pdf-hl-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.mf-pdf-hl-rect {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--mf-pdf-hl-color, #ffd166) 40%, transparent);
+  mix-blend-mode: multiply;
+  transition: background 120ms ease, outline-color 120ms ease;
+}
+
+.mf-pdf-hl-rect:hover {
+  background: color-mix(in srgb, var(--mf-pdf-hl-color, #ffd166) 62%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--mf-pdf-hl-color, #ffd166) 85%, #000);
+}
+
+.theme-dark .mf-pdf-hl-rect {
+  mix-blend-mode: screen;
+  background: color-mix(in srgb, var(--mf-pdf-hl-color, #ffd166) 28%, transparent);
+}
+
+.theme-dark .mf-pdf-hl-rect:hover {
+  background: color-mix(in srgb, var(--mf-pdf-hl-color, #ffd166) 44%, transparent);
+  outline: 1px solid var(--mf-pdf-hl-color, #ffd166);
+}

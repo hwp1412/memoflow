@@ -6,6 +6,7 @@ const dateCore = require('../date-core.js');
 const treeCore = require('../tree-core.js');
 const extractCore = require('./data/extract.js');
 const pdfPage = require('./data/pdf-page.js');
+const pdfHighlight = require('./data/pdf-highlight.js');
 const { VIEW_TYPE, MemoFlowDashboardView } = require('./views/dashboard-view.js');
 const { REVIEW_VIEW_TYPE, MemoFlowReviewView } = require('./views/review-view.js');
 const { MemoFlowSettingTab } = require('./views/settings-tab.js');
@@ -32,6 +33,8 @@ const READER_TYPES = new Set(['source', 'extract', 'card']);
 class MemoFlowPlugin extends BasePlugin {
   async onload() {
     await super.onload();
+    this._pdfHighlightObservers = new Map();
+    this._pdfHighlightTimers = new Map();
     this.applyUiTheme();
 
     this.registerView(VIEW_TYPE, leaf => new MemoFlowDashboardView(leaf, this));
@@ -73,6 +76,11 @@ class MemoFlowPlugin extends BasePlugin {
       callback: () => this.clipboardExtract(),
     });
     this.addCommand({
+      id: 'memoflow-pdf-selection-extract',
+      name: '从 PDF 选区生成摘录并高亮',
+      callback: () => this.extractPdfSelection(),
+    });
+    this.addCommand({
       id: 'memoflow-refine-extract',
       name: '原位精简当前摘录',
       callback: () => this._getRefineController().refineActive(),
@@ -98,6 +106,13 @@ class MemoFlowPlugin extends BasePlugin {
     this.registerEvent(this.app.workspace.on('file-open', () => this._syncReadingSurface()));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this._syncReadingSurface()));
     this.registerEvent(this.app.workspace.on('layout-change', () => this._syncReadingSurface()));
+    if (typeof this.app.metadataCache?.on === 'function') {
+      this.registerEvent(this.app.metadataCache.on('changed', () => this._schedulePdfHighlightSync()));
+    }
+    if (typeof this.app.vault?.on === 'function') {
+      this.registerEvent(this.app.vault.on('delete', () => this._schedulePdfHighlightSync()));
+      this.registerEvent(this.app.vault.on('rename', () => this._schedulePdfHighlightSync()));
+    }
     this.app.workspace.onLayoutReady(() => this._syncReadingSurface());
   }
 
@@ -216,7 +231,26 @@ class MemoFlowPlugin extends BasePlugin {
     return resolved;
   }
 
+  _refreshExcerptViews() {
+    if (typeof super._refreshExcerptViews === 'function') super._refreshExcerptViews();
+    this._syncPdfHighlights();
+  }
+
   async onunload() {
+    if (this._pdfHighlightTimers) {
+      for (const timer of this._pdfHighlightTimers.values()) {
+        if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+          window.clearTimeout(timer);
+        }
+      }
+      this._pdfHighlightTimers.clear();
+    }
+    if (this._pdfHighlightObservers) {
+      for (const observer of this._pdfHighlightObservers.values()) {
+        observer?.disconnect?.();
+      }
+      this._pdfHighlightObservers.clear();
+    }
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList?.remove?.('mf-theme-paper-ink');
       if (document.body.dataset) delete document.body.dataset.mfTheme;
@@ -230,6 +264,13 @@ class MemoFlowPlugin extends BasePlugin {
         view.__mfReadingAction = null;
       }
       view?.contentEl?.querySelector(':scope > .mf-reading-bar')?.remove();
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType?.('pdf') || []) {
+      const contentEl = leaf.view?.contentEl;
+      contentEl?.querySelector(':scope > .mf-pdf-bar')?.remove();
+      for (const layer of Array.from(contentEl?.querySelectorAll?.('.mf-pdf-hl-layer') || [])) {
+        layer.remove?.();
+      }
     }
     if (typeof super.onunload === 'function') await super.onunload();
   }
@@ -494,6 +535,9 @@ class MemoFlowPlugin extends BasePlugin {
         case 'clipboard-extract':
           await this.clipboardExtract(file);
           return;
+        case 'pdf-selection-extract':
+          await this.extractPdfSelection(file);
+          return;
         case 'priority':
           await this.openPriorityDialog(file);
           return;
@@ -568,7 +612,7 @@ class MemoFlowPlugin extends BasePlugin {
       }
     } catch (error) {
       console.error('[MemoFlow] reading action failed', action, error);
-      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'create-card': '制卡', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
+      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'create-card': '制卡', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
     } finally {
       this._syncReadingSurface();
     }
@@ -638,7 +682,10 @@ class MemoFlowPlugin extends BasePlugin {
       } else {
         add('开始今日学习', 'start-session', null, 'is-primary');
       }
-      if (this.app.workspace.getActiveFile()?.extension !== 'pdf') {
+      if (this.app.workspace.getActiveFile()?.extension === 'pdf') {
+        add('选区摘录并高亮', 'pdf-selection-extract');
+        add('剪贴摘录（平板兜底）', 'clipboard-extract');
+      } else {
         add('从当前摘录制卡', 'create-card');
       }
       if (fm.type === 'extract') {
@@ -846,16 +893,22 @@ class MemoFlowPlugin extends BasePlugin {
         contentEl.querySelector(':scope > .mf-pdf-bar')?.remove();
         const source = this._findSourceForPdf(pdfFile);
         if (!source) continue;
-        const bar = this._buildPdfActionBar(view, source.tfile, source.fm);
+        const { total } = pdfHighlight.collectPdfHighlightsForFile({
+          rows: this.getIRRows(),
+          pdfPath: pdfFile.path,
+          sourceBasename: source.tfile.basename,
+        });
+        const bar = this._buildPdfActionBar(view, source.tfile, source.fm, total);
         const toolbar = contentEl.querySelector(':scope > .pdf-toolbar');
         contentEl.insertBefore(bar, toolbar?.nextSibling || contentEl.firstChild);
       }
+      this._syncPdfHighlights();
     } catch (error) {
       console.error('[MemoFlow] could not sync PDF reading actions', error);
     }
   }
 
-  _buildPdfActionBar(view, file, fm) {
+  _buildPdfActionBar(view, file, fm, highlightTotal = 0) {
     const bar = document.createElement('div');
     bar.className = 'mf-pdf-bar';
     bar.dataset.path = file.path;
@@ -864,7 +917,7 @@ class MemoFlowPlugin extends BasePlugin {
     stage.textContent = '阅读';
     bar.appendChild(stage);
 
-    const addButton = (label, action, { primary = false, disabled = false, title = '' } = {}) => {
+    const addButton = (label, action, { primary = false, disabled = false, title = '', preserveSelection = false } = {}) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = `mf-pdf-btn${primary ? ' is-primary' : ''}`;
@@ -872,6 +925,9 @@ class MemoFlowPlugin extends BasePlugin {
       if (title) button.title = title;
       button.disabled = disabled;
       if (!disabled) {
+        if (preserveSelection) {
+          button.addEventListener('mousedown', event => event.preventDefault());
+        }
         button.addEventListener('click', event => {
           if (action === 'more') this.openReadingActionMenu(event, file);
           else this._runReadingAction(action, file);
@@ -881,17 +937,163 @@ class MemoFlowPlugin extends BasePlugin {
       return button;
     };
 
-    addButton('剪贴摘录', 'clipboard-extract', {
-      title: '复制 PDF 文字后，在后台生成摘录（平板 fallback）',
+    addButton('选区摘录', 'pdf-selection-extract', {
+      preserveSelection: true,
+      title: '选中 PDF 文字后点此一键摘录并高亮；未选中时自动回退为剪贴摘录',
     });
     addButton('制卡', 'create-card', {
       disabled: true,
-      title: '阅读 PDF 阶段先剪贴摘录；有摘录后再制卡',
+      title: '阅读 PDF 阶段先摘录；有摘录后再制卡',
     });
-    addButton(fm.type === 'extract' ? '完成并下一项' : '完成阅读', 'complete', { primary: true });
+    addButton(fm.type === 'extract' ? '评阅并下一项' : '完成阅读', 'complete', { primary: true });
     addButton('下一项', 'skip');
     addButton('更多', 'more');
+    if (highlightTotal > 0) {
+      const count = document.createElement('span');
+      count.className = 'mf-pdf-hl-count';
+      count.textContent = `已高亮 ${highlightTotal}`;
+      count.title = '当前 PDF 已记录的摘录高亮数量（不修改原 PDF 文件）';
+      bar.appendChild(count);
+    }
     return bar;
+  }
+
+  _findPdfViewForSource(sourceFile = null) {
+    let pdfPath = null;
+    if (sourceFile) {
+      const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
+      pdfPath = this._pdfFileForSource(fm)?.path || null;
+    } else {
+      const active = this.app.workspace.getActiveFile();
+      if (active?.extension === 'pdf') pdfPath = active.path;
+    }
+    if (!pdfPath) return null;
+    return this.app.workspace.getLeavesOfType('pdf')
+      .map(leaf => leaf.view)
+      .find(candidate => candidate?.file?.path === pdfPath) || null;
+  }
+
+  async _openExtractByPath(extractPath) {
+    const target = this._fileByPath(extractPath);
+    if (!(target instanceof TFile)) {
+      new Notice(`找不到摘录笔记：${extractPath}`);
+      return;
+    }
+    const leaf = this.app.workspace.getLeaf('tab');
+    await leaf.openFile(target);
+  }
+
+  _schedulePdfHighlightSync() {
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+      this._syncPdfHighlights();
+      return;
+    }
+    if (this._pdfHighlightSyncTimer) window.clearTimeout(this._pdfHighlightSyncTimer);
+    this._pdfHighlightSyncTimer = window.setTimeout(() => {
+      this._pdfHighlightSyncTimer = null;
+      this._syncPdfHighlights();
+    }, 120);
+  }
+
+  _attachPdfHighlightObserver(view, pdfFile, sourceFile) {
+    if (typeof MutationObserver === 'undefined') return;
+    const contentEl = view?.contentEl;
+    if (!contentEl) return;
+    if (!this._pdfHighlightObservers) this._pdfHighlightObservers = new Map();
+    if (!this._pdfHighlightTimers) this._pdfHighlightTimers = new Map();
+    const key = pdfFile.path;
+    if (this._pdfHighlightObservers.has(key)) return;
+
+    const observer = new MutationObserver(mutations => {
+      const relevant = mutations.some(mutation => {
+        const target = mutation?.target;
+        if (!target) return false;
+        if (target.closest?.('.mf-pdf-hl-layer')) return false;
+        return true;
+      });
+      if (!relevant) return;
+      if (this._pdfHighlightTimers.has(key)) window.clearTimeout(this._pdfHighlightTimers.get(key));
+      const timer = window.setTimeout(() => {
+        this._pdfHighlightTimers.delete(key);
+        this._syncPdfHighlights();
+      }, 100);
+      this._pdfHighlightTimers.set(key, timer);
+    });
+    observer.observe(contentEl, { childList: true, subtree: true });
+    this._pdfHighlightObservers.set(key, observer);
+  }
+
+  _syncPdfHighlights() {
+    try {
+      const leaves = this.app.workspace.getLeavesOfType?.('pdf') || [];
+      const activePaths = new Set();
+      const color = this.settings?.misc?.extract_highlight_color || '#ffd166';
+      const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+
+      for (const leaf of leaves) {
+        const view = leaf.view;
+        const contentEl = view?.contentEl;
+        const pdfFile = view?.file;
+        if (!contentEl || !pdfFile || pdfFile.extension !== 'pdf') continue;
+        activePaths.add(pdfFile.path);
+        const source = this._findSourceForPdf(pdfFile);
+        if (!source) continue;
+        const { byPage } = pdfHighlight.collectPdfHighlightsForFile({
+          rows,
+          pdfPath: pdfFile.path,
+          sourceBasename: source.tfile.basename,
+        });
+        const pages = contentEl.querySelectorAll?.('.page[data-page-number]') || [];
+        for (const pageEl of Array.from(pages)) {
+          const pageNum = Number(pageEl.dataset?.pageNumber || pageEl.getAttribute?.('data-page-number'));
+          if (!(pageNum > 0)) continue;
+          pdfHighlight.renderPageHighlights({
+            pageEl,
+            highlights: byPage.get(pageNum) || [],
+            color,
+            onOpenExtract: extractPath => this._openExtractByPath(extractPath),
+          });
+        }
+        this._attachPdfHighlightObserver(view, pdfFile, source.tfile);
+      }
+
+      if (this._pdfHighlightObservers) {
+        for (const [pdfPath, observer] of this._pdfHighlightObservers.entries()) {
+          if (!activePaths.has(pdfPath)) {
+            observer?.disconnect?.();
+            this._pdfHighlightObservers.delete(pdfPath);
+          }
+        }
+      }
+    } catch (error) {
+      console.error('[MemoFlow] could not sync PDF highlights', error);
+    }
+  }
+
+  async extractPdfSelection(sourceFile = null, pdfView = null) {
+    const view = pdfView || this._findPdfViewForSource(sourceFile);
+    const resolvedSource = sourceFile || (view?.file ? this._findSourceForPdf(view.file)?.tfile : null);
+    const captured = view ? pdfHighlight.capturePdfSelection(view) : null;
+    if (captured && captured.text) {
+      const created = await this.createTimestampExtract({
+        sourceFile: resolvedSource,
+        text: captured.text,
+        page: captured.page,
+        pdfSelection: captured.selection,
+        pdfRects: pdfHighlight.serializeRects(captured.rects),
+        fromSelection: false,
+        open: false,
+      });
+      if (created) {
+        try {
+          globalThis.window?.getSelection?.()?.removeAllRanges?.();
+        } catch { /* ignore selection cleanup failures */ }
+        this._syncPdfHeaderActions();
+        this._promptOpenExtract(created);
+      }
+      return created;
+    }
+    return this.clipboardExtract(resolvedSource);
   }
 
 
@@ -1501,7 +1703,7 @@ class MemoFlowPlugin extends BasePlugin {
     return this._createTimestampExtractLegacy(options);
   }
 
-  async _createTimestampExtractLegacy({ fromSelection = true, text = null, sourceFile = null, page = null, pageFallback = null, open = true } = {}) {
+  async _createTimestampExtractLegacy({ fromSelection = true, text = null, sourceFile = null, page = null, pageFallback = null, pdfSelection = null, pdfRects = null, open = true } = {}) {
     const active = this.app.workspace.getActiveFile();
     const context = this._resolveExtractContext({ active, sourceFile });
     if (!context) {
@@ -1546,11 +1748,15 @@ class MemoFlowPlugin extends BasePlugin {
       : parsed.page
         || (Number(pageFallback) > 0 ? Number(pageFallback) : null)
         || (Number(root.fm.read_point) > 0 ? Number(root.fm.read_point) : null);
+    const resolvedSelection = pdfSelection
+      || pdfHighlight.formatSelectionTuple(pdfHighlight.parseSelectionTuple(parsed.params))
+      || null;
+    const citationParams = parsed.params || extractCore.selectionParamFromTuple(resolvedSelection);
     const citation = extractCore.buildCitation({
       sourceTitle: root.file.basename,
       pdfPath,
       page: resolvedPage,
-      params: parsed.params,
+      params: citationParams,
     });
 
     const folder = this.extractsFolder();
@@ -1579,6 +1785,8 @@ class MemoFlowPlugin extends BasePlugin {
       nextReview: dateCore.formatDate(nextDate, fmt),
       dateAdded: this._todayKey(),
       page: resolvedPage,
+      pdfSelection: resolvedSelection,
+      pdfRects: pdfRects || null,
       citation,
     });
 
@@ -1634,6 +1842,7 @@ class MemoFlowPlugin extends BasePlugin {
     }
 
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    this._syncPdfHighlights();
     new Notice(`已生成摘录：${name}${resolvedPage ? ` · p.${resolvedPage}` : ''}${bumpFailed ? ' · 父级更新失败，笔记已保留' : ''}`);
 
     if (open) {

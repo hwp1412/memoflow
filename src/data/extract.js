@@ -59,6 +59,10 @@ function cleanExtractBody(body) {
   return text;
 }
 
+function selectionParamFromTuple(selection) {
+  return selection ? `&selection=${selection}` : '';
+}
+
 function buildExtractContent({
   sourceTitle,
   parentTitle = null,
@@ -68,6 +72,8 @@ function buildExtractContent({
   nextReview,
   dateAdded,
   page = null,
+  pdfSelection = null,
+  pdfRects = null,
   citation,
 }) {
   const lines = [
@@ -85,6 +91,8 @@ function buildExtractContent({
     `date_added: ${dateAdded}`,
   ];
   if (page != null) lines.push(`page: ${page}`);
+  if (pdfSelection) lines.push(`pdf_selection: ${JSON.stringify(String(pdfSelection))}`);
+  if (pdfRects) lines.push(`pdf_rects: ${JSON.stringify(String(pdfRects))}`);
   lines.push('tags:', '  - incremental-reading', '  - ir/extract', '---', '');
   const text = cleanExtractBody(body);
   const footer = citation ? `\n\n---\n\n**来源**：${citation}` : '';
@@ -92,4 +100,11 @@ function buildExtractContent({
   return lines.join('\n') + text + footer + '\n';
 }
 
-module.exports = { timestampTitle, parsePdfSelection, buildCitation, buildExtractContent, cleanExtractBody };
+module.exports = {
+  timestampTitle,
+  parsePdfSelection,
+  selectionParamFromTuple,
+  buildCitation,
+  buildExtractContent,
+  cleanExtractBody,
+};
