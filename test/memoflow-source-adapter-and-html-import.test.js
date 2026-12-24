@@ -66,7 +66,7 @@ test('locator normalizes all 5 formats, preserves frontmatter compatibility, and
 
 test('SourceAdapterRegistry orders adapters by priority and supports pluggable custom formats', () => {
   const registry = createDefaultSourceRegistry();
-  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'md']);
+  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'epub', 'md']);
 
   const pdfFile = { path: 'Books/A.pdf', extension: 'pdf' };
   const mdFile = { path: 'Sources/Note.md', extension: 'md' };
@@ -83,19 +83,19 @@ test('SourceAdapterRegistry orders adapters by priority and supports pluggable c
   ];
   assert.equal(registry.findSourceRowForFile(pdfFile, rows, ctx), rows[0]);
 
-  // Pluggable custom EPUB adapter registers cleanly with zero changes to registry code
-  const epubFile = { path: 'Books/E.epub', extension: 'epub' };
+  // Pluggable custom audio adapter registers cleanly with zero changes to registry code
+  const audioFile = { path: 'Audio/E.mp3', extension: 'mp3' };
   registry.register({
-    kind: 'epub',
-    priority: 90,
-    matchesFrontmatter: fm => Boolean(fm?.epub_vault_path),
-    matchesFile: f => f?.extension === 'epub',
-    resolveTargetFile: fm => (fm?.epub_vault_path === epubFile.path ? epubFile : null),
+    kind: 'audio',
+    priority: 80,
+    matchesFrontmatter: fm => Boolean(fm?.audio_path),
+    matchesFile: f => f?.extension === 'mp3',
+    resolveTargetFile: fm => (fm?.audio_path === audioFile.path ? audioFile : null),
   });
-  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'epub', 'md']);
-  assert.equal(registry.resolveForFrontmatter({ epub_vault_path: 'Books/E.epub' }, ctx).kind, 'epub');
-  assert.equal(registry.resolveForFile(epubFile, ctx).kind, 'epub');
-  assert.equal(registry.unregister('epub'), true);
+  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'epub', 'audio', 'md']);
+  assert.equal(registry.resolveForFrontmatter({ audio_path: 'Audio/E.mp3' }, ctx).kind, 'audio');
+  assert.equal(registry.resolveForFile(audioFile, ctx).kind, 'audio');
+  assert.equal(registry.unregister('audio'), true);
 
   assert.throws(() => new SourceAdapterRegistry().register({ kind: '' }), TypeError);
   assert.equal(createPdfAdapter().kind, 'pdf');
