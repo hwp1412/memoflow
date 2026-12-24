@@ -4522,8 +4522,12 @@ class IncrementalReadingPlugin extends Plugin {
       return null;
     }
     if (!preview.items || !preview.items.length) { notifyUser('Mercy 预览没有需要调整的主题。'); return null; }
+    const overloadDays = preview.summary && Number.isFinite(preview.summary.overloadedSlotCount) ? preview.summary.overloadedSlotCount : 0;
+    const totalMins = preview.summary && Number.isFinite(preview.summary.totalPlannedMinutes) ? preview.summary.totalPlannedMinutes : 0;
+    const highest = preview.summary && preview.summary.highestPriorityDelayed;
+    const highestText = highest ? `；最高优先级被延期：P${highest.priority}（${highest.from} → ${highest.to}）` : '';
     const ok = await confirmDialog(this.app, 'Mercy 预览',
-      `${preview.items.length} 个逾期主题将在未来 ${chosenWindow} 天内摊平（仅修改最早可见日，不改真实间隔）。确认执行？`);
+      `${preview.items.length} 个逾期主题将在未来 ${chosenWindow} 天内摊平（预计共 ${totalMins} 分钟，超载 ${overloadDays} 天${highestText}；仅修改最早可见日，不改真实间隔）。确认执行？`);
     if (!ok) return null;
     const confirmation = confirmMercyPreview(preview);
 

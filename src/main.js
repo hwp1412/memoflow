@@ -86,6 +86,11 @@ class MemoFlowPlugin extends BasePlugin {
       name: '查看精简历史',
       callback: () => this.openRefineHistory(),
     });
+    this.addCommand({
+      id: 'memoflow-undo-mercy',
+      name: '撤销上次过载处理（Mercy）',
+      callback: () => this.undoLastMercy(),
+    });
 
     this._applyChineseCommandNames();
 
@@ -189,6 +194,7 @@ class MemoFlowPlugin extends BasePlugin {
       { label: '恢复当前主题（重新激活）…', run: () => this.reactivateCurrent() },
       { label: MENU_LABELS.advanced[0], run: () => this.subsetReview() },
       { label: MENU_LABELS.advanced[1], run: () => this.mercy() },
+      { label: '撤销上次过载处理（Mercy）', run: () => this.undoLastMercy() },
       { label: MENU_LABELS.advanced[2], run: () => this.postponeSubtree() },
       { label: MENU_LABELS.advanced[3], run: () => this.splitArticle() },
       { label: MENU_LABELS.advanced[4], run: () => this.splitBook() },
@@ -483,19 +489,17 @@ class MemoFlowPlugin extends BasePlugin {
         case 'open-pdf':
           await this.openPdfForSource(file);
           return;
-        case 'complete':
+        case 'grade':
+        case 'complete': {
           if (fm.type === 'card') {
             new Notice('卡片复习由 Spaced Repetition 管理；用「下一项」继续。');
             return;
           }
-          if (fm.type === 'extract') {
-            await this.markPathsDone([file.path], { confirm: false });
-          } else {
-            const graded = await this._gradeTopic(file, fm, this._todayKey());
-            if (!graded) return;
-          }
+          const graded = await this._gradeTopic(file, fm, this._todayKey());
+          if (!graded) return;
           await this._openNextSessionTarget(next);
           return;
+        }
         case 'skip': {
           // SKIP is session-only (SPEC A5.1): move the pointer, never write
           // scheduling fields.
@@ -550,7 +554,7 @@ class MemoFlowPlugin extends BasePlugin {
       }
     } catch (error) {
       console.error('[MemoFlow] reading action failed', action, error);
-      new Notice(`${({ complete: '完成阅读', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'create-card': '制卡', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
+      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'create-card': '制卡', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
     } finally {
       this._syncReadingSurface();
     }
@@ -615,7 +619,7 @@ class MemoFlowPlugin extends BasePlugin {
       add('打开 MemoFlow 总览', 'dashboard');
     } else {
       if (session) {
-        add(fm.type === 'extract' ? '完成并下一项' : '评阅并下一项', 'complete', null, 'is-primary');
+        add('评阅并下一项', 'grade', null, 'is-primary');
         add('跳过（保留在队列）', 'skip');
       } else {
         add('开始今日学习', 'start-session', null, 'is-primary');
@@ -688,7 +692,7 @@ class MemoFlowPlugin extends BasePlugin {
     hint.className = 'mf-rb-hint';
     hint.textContent = fm.type === 'card'
       ? '卡片由 Spaced Repetition 评分，完成后点下一项'
-      : (fm.type === 'extract' ? '处理完就完成并进入下一项' : '读到这里就评阅并进入下一项');
+      : (fm.type === 'extract' ? '按间隔推进点「评阅并下一项」；已完全消化再点「标记完成」' : '读到这里就评阅并进入下一项');
     main.append(dot, label, sep, type, hint);
 
     if (fm.type !== 'card') {
@@ -751,7 +755,8 @@ class MemoFlowPlugin extends BasePlugin {
       cardDisabled('制卡', '问答卡片不适用；请在摘录/来源中制卡');
       cardDisabled('完成', '问答卡片由 Spaced Repetition 评分');
     } else {
-      addButton(fm.type === 'extract' ? '完成并下一项' : '评阅并下一项', 'complete', 'is-primary');
+      addButton('评阅并下一项', 'grade', 'is-primary');
+      if (fm.type === 'extract') addButton('标记完成', 'mark-done');
       addButton('跳过', 'skip');
       addButton('剪贴摘录', 'clipboard-extract', '', '复制文字后在当前 Source/Extract 下生成子摘录（多级摘录）');
       addButton('制卡', 'create-card');
@@ -1087,15 +1092,95 @@ class MemoFlowPlugin extends BasePlugin {
     });
   }
 
+  async latestUndoableMercyBatch() {
+    if (!this.mfUs1BatchStore || typeof this.mfUs1BatchStore.latestBatch !== 'function') return null;
+    try {
+      const batch = await this.mfUs1BatchStore.latestBatch('MERCY');
+      if (!batch || !Array.isArray(batch.results) || !Array.isArray(batch.items)) return null;
+      const appliedIds = new Set(
+        batch.results
+          .filter(entry => entry && entry.status === 'applied' && entry.topicId)
+          .map(entry => String(entry.topicId).toLowerCase()),
+      );
+      if (!appliedIds.size) return null;
+      const revisions = Array.isArray(batch.revisions)
+        ? batch.revisions.filter(entry => entry && entry.topicId && Number.isInteger(entry.revision))
+        : [];
+      if (!revisions.length) return null;
+      const appliedItems = batch.items.filter(item => item && item.topicId && appliedIds.has(String(item.topicId).toLowerCase()));
+      let restorableCount = appliedItems.length;
+      if (typeof this._mfUs1RowByTopicId === 'function' && typeof this._mfUs1NotBeforeOf === 'function') {
+        restorableCount = appliedItems.filter(item => {
+          const row = this._mfUs1RowByTopicId(item.topicId);
+          return Boolean(row && this._mfUs1NotBeforeOf(row) === item.notBefore);
+        }).length;
+      }
+      if (!restorableCount) return null;
+      return {
+        batchId: batch.batchId,
+        today: batch.today,
+        windowDays: batch.windowDays,
+        appliedCount: appliedIds.size,
+        restorableCount,
+      };
+    } catch (error) {
+      console.error('[MemoFlow] could not inspect latest Mercy batch', error);
+      return null;
+    }
+  }
+
+  previewOverloadMercy(days) {
+    if (this._mfUs1EffectiveMode() !== 'unified') return null;
+    const { buildMercyPreview } = require('./integration/mercy-host.js');
+    const { projectTopic, toQueueTopic } = require('./integration/topic-projection.js');
+    if (typeof this._mfUs1RefreshRows === 'function') this._mfUs1RefreshRows();
+    const today = typeof this._mfUs1IsoTodayFrom === 'function'
+      ? this._mfUs1IsoTodayFrom(this._todayKey())
+      : this._todayKey();
+    const rows = this.getIRRows();
+    const topics = rows
+      .map(row => projectTopic(row, { mode: this._mfUs1EffectiveMode() }))
+      .filter(item => item.writable && item.status === 'active' && item.effectiveDue && item.effectiveDue <= today)
+      .map(toQueueTopic);
+    if (!topics.length) return null;
+    const budgetMinutes = (this.settings?.queueConfig && this.settings.queueConfig.dailyBudgetMinutes)
+      || this.settings?.queueBudgetMinutes
+      || 30;
+    return buildMercyPreview({
+      topics,
+      today,
+      windowDays: Number(days) || 7,
+      budgetPerDay: budgetMinutes,
+      config: this.settings?.queueConfig || undefined,
+    });
+  }
+
+  async undoLastMercy() {
+    if (typeof this.mercyUndoLast !== 'function') {
+      new Notice('当前环境不支持撤销 Mercy。');
+      return null;
+    }
+    const outcome = await this.mercyUndoLast();
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      await leaf.view?.refresh?.();
+    }
+    return outcome;
+  }
+
   async openOverloadDialog() {
     const overdue = this._overdueTopics();
-    if (!overdue.length) {
+    const latestMercyBatch = await this.latestUndoableMercyBatch();
+    if (!overdue.length && !latestMercyBatch) {
       new Notice('当前没有逾期阅读主题。');
       return;
     }
     new MemoFlowOverloadModal(this.app, {
       overdueCount: overdue.length,
+      latestMercyBatch,
+      buildPreview: days => this.previewOverloadMercy(days),
       onChoose: days => this.spreadOverdue(overdue, days),
+      onUndo: () => this.undoLastMercy(),
     }).open();
   }
 

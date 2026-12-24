@@ -219,22 +219,35 @@ class MemoFlowReviewView extends ItemView {
       contentEl.textContent = stripFrontmatter(content);
     }
     const actions = el('div', { cls: 'mf-rv-actions' });
-    const isExtract = fm?.type === 'extract';
-    actions.appendChild(this._actionButton(isExtract ? '完成并下一项' : '评阅并下一项', async () => {
-      if (isExtract) {
-        await this.plugin.markPathsDone([file.path], { confirm: false });
-      } else {
-        const graded = await this.plugin._gradeTopic(file, fm, this.plugin._todayKey());
-        if (!graded) {
-          this.busy = false;
-          await this.render();
-          return;
-        }
+    actions.appendChild(this._actionButton('评阅并下一项', async () => {
+      const graded = await this.plugin._gradeTopic(file, fm, this.plugin._todayKey());
+      if (!graded) {
+        this.busy = false;
+        await this.render();
+        return;
       }
       await this.plugin.consumeSessionItem(file.path, { background: true });
       this.index += 1;
       await this.render();
     }, { primary: true }));
+    actions.appendChild(this._actionButton('标记完成', async () => {
+      if (typeof this.plugin._confirmDestructive === 'function') {
+        const ok = await this.plugin._confirmDestructive(
+          '仅标记完成？',
+          `「${file.basename}」会被标记为 done，并清除后续复习排期。笔记不会删除。`,
+          '标记完成',
+        );
+        if (!ok) {
+          this.busy = false;
+          await this.render();
+          return;
+        }
+      }
+      await this.plugin.markPathsDone([file.path], { confirm: false });
+      await this.plugin.consumeSessionItem(file.path, { background: true });
+      this.index += 1;
+      await this.render();
+    }));
     actions.appendChild(this._actionButton('跳过', async () => {
       this.index += 1;
       await this.render();
