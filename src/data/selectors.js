@@ -3,8 +3,67 @@
 const dateCore = require('../../date-core.js');
 const treeCore = require('../../tree-core.js');
 const text = require('./text.js');
+const { isValidDateString } = require('../scheduling/dates.js');
 
 const DONE_STATUSES = new Set(['done', 'container', 'dismissed']);
+
+function parseIsoLocalDate(iso) {
+  if (typeof iso !== 'string') return null;
+  const trimmed = iso.trim();
+  if (!isValidDateString(trimmed)) return null;
+  const [y, m, d] = trimmed.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  date.setHours(0, 0, 0, 0);
+  return date;
+}
+
+function cardSchedulerTitle(settings) {
+  const engine = settings && settings.cards && settings.cards.engine;
+  if (engine === 'sr' || engine === 'spaced-repetition') {
+    return '卡片复习由 Spaced Repetition 兼容模式管理';
+  }
+  return '卡片复习由内置 FSRS 调度管理';
+}
+
+function resolveTopicDueDates(fm, settings) {
+  const idealIso = typeof fm?.mf_ideal_due === 'string' && isValidDateString(fm.mf_ideal_due.trim())
+    ? fm.mf_ideal_due.trim()
+    : null;
+  if (idealIso) {
+    const idealDate = parseIsoLocalDate(idealIso);
+    const rawNotBefore = fm?.mf_not_before;
+    const notBeforeIso = typeof rawNotBefore === 'string'
+      && rawNotBefore !== 'null'
+      && isValidDateString(rawNotBefore.trim())
+      ? rawNotBefore.trim()
+      : null;
+    const notBeforeDate = notBeforeIso ? parseIsoLocalDate(notBeforeIso) : null;
+    const postponed = Boolean(notBeforeDate && idealDate && notBeforeDate.getTime() > idealDate.getTime());
+    const effectiveDate = postponed ? notBeforeDate : idealDate;
+    return {
+      isUnified: true,
+      idealDate,
+      notBeforeDate,
+      effectiveDate,
+      idealIso,
+      notBeforeIso,
+      effectiveIso: postponed ? notBeforeIso : idealIso,
+      postponed,
+    };
+  }
+  const legacyDate = parseDateValue(fm && fm.next_review, settings);
+  const legacyIso = legacyDate ? dateCore.formatDate(legacyDate, 'YYYY-MM-DD') : null;
+  return {
+    isUnified: false,
+    idealDate: legacyDate,
+    notBeforeDate: null,
+    effectiveDate: legacyDate,
+    idealIso: legacyIso,
+    notBeforeIso: null,
+    effectiveIso: legacyIso,
+    postponed: false,
+  };
+}
 
 function configuredDateFormat(settings) {
   return dateCore.normalizeDateFormat(settings && settings.misc && settings.misc.date_format);
@@ -75,12 +134,17 @@ function dueMeta(fm, today, settings) {
       dueDate: null,
       dueTime: null,
       dueLabel: '卡片',
-      dueTitle: '卡片复习由 Spaced Repetition 管理',
+      dueTitle: cardSchedulerTitle(settings),
       dueTone: 'card',
       isOverdue: false,
+      idealDue: null,
+      notBefore: null,
+      effectiveDue: null,
+      postponed: false,
     };
   }
-  const dueDate = parseDateValue(fm && fm.next_review, settings);
+  const resolved = resolveTopicDueDates(fm, settings);
+  const dueDate = resolved.effectiveDate;
   if (!dueDate) {
     const isNew = !DONE_STATUSES.has(fm && fm.status);
     return {
@@ -90,16 +154,28 @@ function dueMeta(fm, today, settings) {
       dueTitle: '还没有安排下次复习',
       dueTone: isNew ? 'new' : 'muted',
       isOverdue: false,
+      idealDue: null,
+      notBefore: null,
+      effectiveDue: null,
+      postponed: false,
     };
   }
   const diff = text.daysBetween(dueDate, today);
+  const formattedDue = resolved.isUnified ? resolved.effectiveIso : formatDateValue(dueDate, settings);
+  const dueTitle = resolved.postponed
+    ? `行政延期至 ${resolved.notBeforeIso}（理想到期 ${resolved.idealIso}）`
+    : formattedDue;
   return {
     dueDate,
     dueTime: dueDate.getTime(),
     dueLabel: text.formatRelativeDay(dueDate, today),
-    dueTitle: formatDateValue(dueDate, settings),
+    dueTitle,
     dueTone: diff < 0 ? 'overdue' : (diff === 0 ? 'today' : 'future'),
     isOverdue: diff < 0,
+    idealDue: resolved.idealIso,
+    notBefore: resolved.notBeforeIso,
+    effectiveDue: resolved.effectiveIso,
+    postponed: resolved.postponed,
   };
 }
 
@@ -182,26 +258,65 @@ function buildCounts(rows, today, settings) {
   return { due, overdue, todayDue, newItems, cards, reviewedToday };
 }
 
-function buildForecast(rows, today, settings, days = 7) {
-  const counts = new Array(days).fill(0);
+function buildForecast(rows, today, settings, days = 7, options = {}) {
+  const effectiveCounts = new Array(days).fill(0);
+  const idealCounts = new Array(days).fill(0);
+  const postponedCounts = new Array(days).fill(0);
+  const cardCounts = new Array(days).fill(0);
+
   for (const row of rows || []) {
     const fm = row && row.fm;
     if (!isTopic(fm) || !isTracked(fm)) continue;
-    const scheduled = parseDateValue(fm.next_review, settings);
-    if (!scheduled) continue;
-    let offset = text.daysBetween(scheduled, today);
-    if (offset < 0) offset = 0;
-    if (offset >= days) continue;
-    counts[offset]++;
+    const resolved = resolveTopicDueDates(fm, settings);
+    if (!resolved.effectiveDate || !resolved.idealDate) continue;
+
+    let effOffset = text.daysBetween(resolved.effectiveDate, today);
+    if (effOffset < 0) effOffset = 0;
+    if (effOffset < days) {
+      effectiveCounts[effOffset]++;
+      if (resolved.postponed) postponedCounts[effOffset]++;
+    }
+
+    let idealOffset = text.daysBetween(resolved.idealDate, today);
+    if (idealOffset < 0) idealOffset = 0;
+    if (idealOffset < days) {
+      idealCounts[idealOffset]++;
+    }
   }
-  return counts.map((count, index) => {
+
+  const rawCards = options && options.cards ? options.cards : null;
+  if (rawCards) {
+    const cardList = Array.isArray(rawCards)
+      ? rawCards
+      : (typeof rawCards === 'object' ? Object.values(rawCards) : []);
+    for (const card of cardList) {
+      if (!card || DONE_STATUSES.has(card.status)) continue;
+      if (!card.due || typeof card.due !== 'string') continue;
+      const dueDate = parseIsoLocalDate(card.due);
+      if (!dueDate) continue;
+      let offset = text.daysBetween(dueDate, today);
+      if (offset < 0) offset = 0;
+      if (offset < days) cardCounts[offset]++;
+    }
+  }
+
+  return effectiveCounts.map((effectiveCount, index) => {
     const date = new Date(today.getTime());
     date.setDate(date.getDate() + index);
     const weekday = ['日', '一', '二', '三', '四', '五', '六'][date.getDay()];
+    const cardCount = cardCounts[index];
+    const idealCount = idealCounts[index] + cardCount;
+    const count = effectiveCount + cardCount;
     return {
+      date: dateCore.formatDate(date, 'YYYY-MM-DD'),
       label: index === 0 ? '今天' : `周${weekday}`,
       shortLabel: index === 0 ? '今天' : `周${weekday}`,
       count,
+      idealCount,
+      effectiveCount,
+      postponedCount: postponedCounts[index],
+      topicCount: effectiveCount,
+      cardCount,
       isToday: index === 0,
     };
   });
@@ -363,6 +478,8 @@ module.exports = {
   configuredDateFormat,
   parseDateValue,
   formatDateValue,
+  cardSchedulerTitle,
+  resolveTopicDueDates,
   todayDate,
   isTracked,
   isTopic,
