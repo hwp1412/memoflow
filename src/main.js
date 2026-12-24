@@ -27,8 +27,10 @@ const conceptCore = require('./data/concept.js');
 const batchOps = require('./data/batch-ops.js');
 const neuralReview = require('./data/neural-review.js');
 const durationCalibration = require('./data/duration-calibration.js');
+const vaultMigration = require('./data/vault-migration.js');
 const fsrs = require('./fsrs/index.js');
 const { SpreadPriorityModal } = require('./views/spread-priority-modal.js');
+const { MigrationWizardModal } = require('./views/migration-wizard-modal.js');
 const { RefinePreviewModal } = require('./views/refine-modal.js');
 const { RefineHistoryModal, formatTime } = require('./views/refine-history-modal.js');
 const { RefineRestoreModal } = require('./views/refine-restore-modal.js');
@@ -161,6 +163,11 @@ class MemoFlowPlugin extends BasePlugin {
       id: 'memoflow-review-leeches',
       name: '查看顽固错题（Leech）清单',
       callback: () => this.openLeechReview(),
+    });
+    this.addCommand({
+      id: 'memoflow-migration-wizard',
+      name: '旧库迁移向导（预览 / 备份 / 回滚）',
+      callback: () => this.openMigrationWizard(),
     });
     this.addCommand({
       id: 'memoflow-refine-extract',
@@ -302,6 +309,7 @@ class MemoFlowPlugin extends BasePlugin {
       { label: '查看真实耗时与预算校准建议', run: () => this.showCalibrationReport() },
       { label: '导入已有 SR 卡片进度到内置 FSRS', run: () => this.importSrProgressToFsrs() },
       { label: '查看顽固错题（Leech）清单', run: () => this.openLeechReview() },
+      { label: '旧库迁移向导（预览 / 备份 / 回滚）', run: () => this.openMigrationWizard() },
       { label: MENU_LABELS.advanced[1], run: () => this.mercy() },
       { label: '撤销上次过载处理（Mercy）', run: () => this.undoLastMercy() },
       { label: MENU_LABELS.advanced[2], run: () => this.postponeSubtree() },
@@ -2242,6 +2250,129 @@ class MemoFlowPlugin extends BasePlugin {
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
     new Notice(`分支优先级重分布完成：已更新 ${applied} 项${failed ? `，失败 ${failed} 项` : ''}。`, 7000);
     return { applied, failed };
+  }
+
+  _migrationBackupDir() {
+    const id = this.manifest?.id || 'memoflow';
+    return `.obsidian/plugins/${id}/migration-backups`;
+  }
+
+  async _readMigrationSnapshots() {
+    const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
+      .filter(row => row?.tfile && (row.fm?.type === 'source' || row.fm?.type === 'extract'));
+    const snapshots = [];
+    for (const row of rows) {
+      const content = await this.app.vault.read(row.tfile);
+      snapshots.push({
+        path: row.tfile.path,
+        basename: row.tfile.basename || row.tfile.path,
+        content,
+        frontmatter: row.fm,
+      });
+    }
+    return snapshots;
+  }
+
+  async previewVaultMigration() {
+    const snapshots = await this._readMigrationSnapshots();
+    const dateFormat = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
+    return vaultMigration.planVaultMigration({ snapshots, dateFormat });
+  }
+
+  async openMigrationWizard() {
+    const preview = await this.previewVaultMigration();
+    let lastBackup = null;
+    const backupPath = this.settings?.last_migration_backup_path;
+    if (backupPath && typeof this.app.vault.adapter?.read === 'function') {
+      try {
+        lastBackup = JSON.parse(await this.app.vault.adapter.read(backupPath));
+      } catch {
+        lastBackup = null;
+      }
+    }
+    new MigrationWizardModal(this.app, {
+      preview,
+      lastBackup,
+      onExecute: plan => this.executeVaultMigration(plan),
+      onRollback: () => this.rollbackLastVaultMigration(),
+    }).open();
+    return preview;
+  }
+
+  async executeVaultMigration(plan) {
+    const batchId = `mig-${Date.now()}`;
+    const backupDir = this._migrationBackupDir();
+    const backupPath = `${backupDir}/${batchId}.json`;
+    const adapter = this.app.vault.adapter;
+    const saveBackup = async backup => {
+      if (typeof adapter?.mkdir === 'function') {
+        try { await adapter.mkdir(backupDir); } catch { /* may already exist */ }
+      }
+      await adapter.write(backupPath, JSON.stringify(backup, null, 2));
+      if (!this.settings) this.settings = {};
+      this.settings.last_migration_backup_path = backupPath;
+      if (typeof this.saveSettings === 'function') await this.saveSettings();
+    };
+
+    const result = await vaultMigration.executeControlledMigration({
+      plan,
+      batchId,
+      readFile: async p => {
+        const f = this._fileByPath(p);
+        if (!f) throw new Error(`找不到文件：${p}`);
+        return this.app.vault.read(f);
+      },
+      writeFile: async (p, content) => {
+        const f = this._fileByPath(p);
+        if (!f) throw new Error(`找不到文件：${p}`);
+        await this.app.vault.modify(f, content);
+      },
+      saveBackup,
+    });
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    new Notice(
+      `迁移完成：已更新 ${result.applied} 篇${result.conflicts ? `，冲突跳过 ${result.conflicts} 篇` : ''}${result.failed ? `，失败 ${result.failed} 篇` : ''}（备份已保存）。`,
+      9000,
+    );
+    return result;
+  }
+
+  async rollbackLastVaultMigration() {
+    const backupPath = this.settings?.last_migration_backup_path;
+    if (!backupPath || typeof this.app.vault.adapter?.read !== 'function') {
+      new Notice('没有可回滚的迁移备份记录。', 6000);
+      return null;
+    }
+    let backup = null;
+    try {
+      backup = JSON.parse(await this.app.vault.adapter.read(backupPath));
+    } catch (error) {
+      new Notice(`读取迁移备份失败：${error.message || '未知错误'}`, 7000);
+      return null;
+    }
+    const result = await vaultMigration.rollbackControlledMigration({
+      backup,
+      readFile: async p => {
+        const f = this._fileByPath(p);
+        if (!f) throw new Error(`找不到文件：${p}`);
+        return this.app.vault.read(f);
+      },
+      writeFile: async (p, content) => {
+        const f = this._fileByPath(p);
+        if (!f) throw new Error(`找不到文件：${p}`);
+        await this.app.vault.modify(f, content);
+      },
+    });
+    if (result.conflicts === 0 && result.failed === 0 && this.settings) {
+      delete this.settings.last_migration_backup_path;
+      if (typeof this.saveSettings === 'function') await this.saveSettings();
+    }
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    new Notice(
+      `回滚完成：已恢复 ${result.restored} 篇${result.conflicts ? `，保护已修改文件 ${result.conflicts} 篇` : ''}${result.failed ? `，失败 ${result.failed} 篇` : ''}。`,
+      9000,
+    );
+    return result;
   }
 
   async _executePdfTocSplit(sourceFile, fm, chapters, totalPages) {

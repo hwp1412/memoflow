@@ -360,13 +360,27 @@ body.mf-theme-paper-ink .mf-rv-panel {
     margin-right: 16px;
   }
   .mf-rv-card-stage {
-    padding: 26px 20px 22px;
+    padding: 22px 18px 20px;
+    min-height: 240px;
   }
   .mf-rv-grade {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .mf-rv-grade button {
+    min-height: 56px;
+  }
+  .mf-rv-leech-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
   .mf-rv-content {
     max-height: 52vh;
+  }
+}
+
+@media (pointer: coarse) {
+  .mf-rv-btn {
+    min-height: 40px;
   }
 }
 

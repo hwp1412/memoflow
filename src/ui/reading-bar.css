@@ -580,3 +580,32 @@ body.mf-theme-paper-ink .mf-reading-bar {
   color: var(--text-muted);
   text-align: center;
 }
+
+@media (pointer: coarse) {
+  .mf-pdf-btn,
+  .mf-epub-select {
+    min-height: 36px;
+  }
+  .mf-epub-hl {
+    padding: 2px 4px;
+  }
+}
+
+@media (max-width: 640px) {
+  .mf-pdf-bar,
+  .mf-epub-bar {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .mf-epub-select {
+    max-width: 100%;
+    flex: 1 1 160px;
+  }
+  .mf-epub-body {
+    padding: 16px 14px 56px;
+  }
+  .mf-epub-content {
+    font-size: 15.5px;
+    line-height: 1.78;
+  }
+}

@@ -134,6 +134,12 @@ class MemoFlowSettingTab extends PluginSettingTab {
           await this.plugin.setSchedulerMode(value);
           this.display();
         }));
+    new Setting(sec)
+      .setName('旧库受控迁移向导')
+      .setDesc('若你的库中存在旧格式 MemoFlow/Toolkit 阅读主题，可在此预览差异、自动备份后执行增量迁移，或随时一键回滚。')
+      .addButton(button => button
+        .setButtonText('打开迁移向导')
+        .onClick(() => { void this.plugin.openMigrationWizard?.(); }));
   }
 
   _updateCheck(root) {
