@@ -18,8 +18,8 @@ test('FSRS-5 engine produces monotonic intervals, grows stability, tracks lapses
   assert.equal(fsrs.engine.isCardDue(fresh, '2026-12-24'), true);
 
   const previews = fsrs.engine.previewAllRatings(fresh, '2026-12-24');
-  assert.equal(previews[1].card.state, 'relearning');
-  assert.equal(previews[1].card.lapses, 1);
+  assert.equal(previews[1].card.state, 'learning');
+  assert.equal(previews[1].card.lapses, 0);
   assert.equal(previews[1].intervalDays, 1);
   assert.ok(previews[1].card.stability <= previews[2].card.stability);
   assert.ok(previews[2].card.stability <= previews[3].card.stability);

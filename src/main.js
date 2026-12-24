@@ -29,6 +29,7 @@ const neuralReview = require('./data/neural-review.js');
 const durationCalibration = require('./data/duration-calibration.js');
 const vaultMigration = require('./data/vault-migration.js');
 const fsrs = require('./fsrs/index.js');
+const { createCardSchedulerRegistry } = require('./cards/index.js');
 const { SpreadPriorityModal } = require('./views/spread-priority-modal.js');
 const { MigrationWizardModal } = require('./views/migration-wizard-modal.js');
 const { RefinePreviewModal } = require('./views/refine-modal.js');
@@ -205,39 +206,55 @@ class MemoFlowPlugin extends BasePlugin {
     this.app.workspace.onLayoutReady(() => this._syncReadingSurface());
   }
 
+  getCardSchedulerRegistry() {
+    if (!this._cardSchedulerRegistry) {
+      this._cardSchedulerRegistry = createCardSchedulerRegistry({ plugin: this });
+    }
+    return this._cardSchedulerRegistry;
+  }
+
+  getActiveCardScheduler() {
+    return this.getCardSchedulerRegistry().getActive();
+  }
+
+  onCardReviewEvent(listener) {
+    return this.getCardSchedulerRegistry().onReviewEvent(listener);
+  }
+
   isSpacedRepetitionReady() {
-    // Upstream checks listCommands(), which hides srs-review-flashcards-in-note
-    // unless a flashcard note is already active. For readiness we only need
-    // both commands to exist; the command itself will validate the active note.
-    const commands = this.app.commands?.commands || {};
-    return Boolean(
-      commands['obsidian-spaced-repetition:srs-review-flashcards']
-      && commands['obsidian-spaced-repetition:srs-review-flashcards-in-note']
-    );
+    return this.getCardSchedulerRegistry().get('spaced-repetition').isReady();
+  }
+
+  _notifyCardSchedulerUnavailable(s) {
+    new Notice(s?.id === 'spaced-repetition'
+      ? '需要先安装并启用 Spaced Repetition 才能复习卡片。'
+      : '当前闪卡调度引擎尚未就绪，请检查设置。');
   }
 
   reviewCards() {
-    if (this.isBuiltInFsrsEnabled()) {
-      return this.openCardReview();
-    }
-    if (!this.isSpacedRepetitionReady()) {
-      new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
+    const scheduler = this.getActiveCardScheduler();
+    if (!scheduler || !scheduler.isReady()) {
+      this._notifyCardSchedulerUnavailable(scheduler);
       return;
+    }
+    if (scheduler.getCapabilities().supportsDirectReview) {
+      return this.openCardReview();
     }
     return super.reviewCards();
   }
 
   async reviewCardsInNote(file = this.app.workspace.getActiveFile()) {
-    if (this.isBuiltInFsrsEnabled()) {
+    const scheduler = this.getActiveCardScheduler();
+    if (!scheduler || !scheduler.isReady()) {
+      this._notifyCardSchedulerUnavailable(scheduler);
+      return;
+    }
+    if (scheduler.getCapabilities().supportsDirectReview) {
       if (!file) {
         new Notice('请先打开一张卡片笔记。');
         return;
       }
       await this._openReviewView('cards', [file.path]);
-      return;
-    }
-    if (!this.isSpacedRepetitionReady()) {
-      new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
       return;
     }
     return super.reviewCardsInNote(file);
@@ -665,7 +682,7 @@ class MemoFlowPlugin extends BasePlugin {
         case 'review-card':
           if (fm.type === 'card') {
             if (typeof this.reviewCardsInNote === 'function') await this.reviewCardsInNote(file);
-            else new Notice('卡片复习需要 Spaced Repetition 插件。');
+            else this._notifyCardSchedulerUnavailable(this.getActiveCardScheduler());
           }
           return;
         case 'create-card':
@@ -712,7 +729,9 @@ class MemoFlowPlugin extends BasePlugin {
         case 'grade':
         case 'complete': {
           if (fm.type === 'card') {
-            new Notice('卡片复习由 Spaced Repetition 管理；用「下一项」继续。');
+            const scheduler = this.getActiveCardScheduler();
+            const label = scheduler?.id === 'builtin-fsrs' ? '内置 FSRS' : 'Spaced Repetition';
+            new Notice(`卡片复习由${label}管理；请点击「复习此卡」或用「下一项」继续。`);
             return;
           }
           const graded = await this._gradeTopic(file, fm, this._todayKey());
@@ -917,8 +936,9 @@ class MemoFlowPlugin extends BasePlugin {
     type.textContent = fm.type === 'source' ? '阅读' : (fm.type === 'card' ? '卡片' : '摘录');
     const hint = document.createElement('span');
     hint.className = 'mf-rb-hint';
+    const cardSchedulerLabel = this.getActiveCardScheduler?.()?.id === 'builtin-fsrs' ? '内置 FSRS' : 'Spaced Repetition';
     hint.textContent = fm.type === 'card'
-      ? '卡片由 Spaced Repetition 评分，完成后点下一项'
+      ? `卡片由 ${cardSchedulerLabel} 评分，完成后点下一项`
       : (fm.type === 'extract' ? '按间隔推进点「评阅并下一项」；已完全消化再点「标记完成」' : '读到这里就评阅并进入下一项');
     main.append(dot, label, sep, type, hint);
 
@@ -980,7 +1000,7 @@ class MemoFlowPlugin extends BasePlugin {
         button.title = title;
       };
       cardDisabled('制卡', '问答卡片不适用；请在摘录/来源中制卡');
-      cardDisabled('完成', '问答卡片由 Spaced Repetition 评分');
+      cardDisabled('完成', `问答卡片由 ${cardSchedulerLabel} 评分`);
     } else {
       addButton('评阅并下一项', 'grade', 'is-primary');
       if (fm.type === 'extract') addButton('标记完成', 'mark-done');
@@ -2597,7 +2617,7 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   isBuiltInFsrsEnabled() {
-    return (this.settings?.cards?.engine || 'fsrs') !== 'sr';
+    return this.getCardSchedulerRegistry().getActiveId() === 'builtin-fsrs';
   }
 
   _fsrsConfig() {
@@ -2628,68 +2648,30 @@ class MemoFlowPlugin extends BasePlugin {
 
   async getDueFsrsSubCards(file, todayInput = new Date()) {
     if (!file) return [];
-    const content = await this.app.vault.cachedRead(file).catch(() => '');
-    const sep = this.settings?.spaced_repetition || {};
-    const subCards = fsrs.parser.parseCardNote(content, {
-      multilineCardSeparator: sep.multilineCardSeparator || '?',
-      multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
-    });
-    if (!subCards.length) return [];
-
-    const store = this._ensureFsrsStore();
-    const seeded = fsrs.srCompat.seedFsrsStoreFromNote({
-      filePath: file.path,
-      content,
-      subCards,
-      store,
-    });
-    if (seeded.imported > 0) {
-      this.settings.fsrs_store = seeded.store;
-      if (typeof this.saveSettings === 'function') {
-        Promise.resolve(this.saveSettings()).catch(() => {});
-      }
-    }
-
-    const activeStore = this.settings.fsrs_store;
-    const todayIso = this._fsrsTodayIso(todayInput);
-    const cfg = this._fsrsConfig();
-    const due = [];
-
-    for (const subCard of subCards) {
-      const cardId = `${file.path}#${subCard.key}`;
-      const state = activeStore[cardId] || fsrs.engine.createNewCardState();
-      if (!fsrs.engine.isCardDue(state, todayIso)) continue;
-      due.push({
-        cardId,
-        key: subCard.key,
-        format: subCard.format,
-        front: subCard.front,
-        back: subCard.back,
-        state,
-        isLeech: fsrs.leech.isLeechCard(state, cfg.leechThreshold),
-        previews: fsrs.engine.previewAllRatings(state, todayIso, cfg),
-      });
-    }
-    return due;
+    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    return scheduler.getDueSubCardsForFile(file, this._fsrsTodayIso(todayInput), { includePreviews: true });
   }
 
   async _fsrsCardNoteIsDue(file, todayInput = new Date()) {
-    return (await this.getDueFsrsSubCards(file, todayInput)).length > 0;
+    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    return scheduler.isNoteDue(file, this._fsrsTodayIso(todayInput));
   }
 
   async gradeFsrsSubCard(file, cardId, rating, todayInput = new Date()) {
     if (!file || !cardId) return null;
-    const store = this._ensureFsrsStore();
-    const current = store[cardId] || fsrs.engine.createNewCardState();
-    const todayIso = this._fsrsTodayIso(todayInput);
-    const cfg = this._fsrsConfig();
-    const result = fsrs.engine.scheduleCard(current, rating, todayIso, cfg);
-    store[cardId] = result.card;
-    if (typeof this.saveSettings === 'function') {
-      await this.saveSettings();
-    }
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
-    return result;
+    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    return scheduler.review(cardId, rating, {
+      file,
+      dateIso: this._fsrsTodayIso(todayInput),
+    });
+  }
+
+  async forgetCard(cardId, options = {}) {
+    return this.getActiveCardScheduler().forget(cardId, options);
+  }
+
+  async undoCardReview(eventId, options = {}) {
+    return this.getActiveCardScheduler().undoReview(eventId, options);
   }
 
   async openCardSourceNote(cardFile) {
@@ -2714,45 +2696,17 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async importSrProgressToFsrs() {
-    const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
-      .filter(row => row?.fm?.type === 'card' && row?.tfile && row.fm.status !== 'done' && row.fm.status !== 'dismissed');
-    const sep = this.settings?.spaced_repetition || {};
-    let store = { ...this._ensureFsrsStore() };
-    let totalImported = 0;
-    let scannedNotes = 0;
-
-    for (const row of rows) {
-      scannedNotes += 1;
-      const content = await this.app.vault.cachedRead(row.tfile).catch(() => '');
-      if (!content) continue;
-      const subCards = fsrs.parser.parseCardNote(content, {
-        multilineCardSeparator: sep.multilineCardSeparator || '?',
-        multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
-      });
-      const res = fsrs.srCompat.seedFsrsStoreFromNote({
-        filePath: row.tfile.path,
-        content,
-        subCards,
-        store,
-      });
-      store = res.store;
-      totalImported += res.imported;
-    }
-
-    this.settings.fsrs_store = store;
-    if (typeof this.saveSettings === 'function') await this.saveSettings();
-    new Notice(`SR 进度导入完成：扫描 ${scannedNotes} 篇卡片笔记，新导入 ${totalImported} 张子卡进度（未修改原笔记）。`, 8000);
-    return { scannedNotes, totalImported };
+    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    const result = await scheduler.migrateFromLegacy();
+    const upgradedNote = result.upgradedKeys > 0 ? `，升级稳定键 ${result.upgradedKeys} 条` : '';
+    new Notice(`SR 进度导入完成：扫描 ${result.scannedNotes} 篇卡片笔记，新导入 ${result.totalImported} 张子卡进度${upgradedNote}（未修改原笔记）。`, 8000);
+    return { scannedNotes: result.scannedNotes, totalImported: result.totalImported, upgradedKeys: result.upgradedKeys };
   }
 
   async openLeechReview() {
-    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const scheduler = this.getActiveCardScheduler();
     const cfg = this._fsrsConfig();
-    const leeches = fsrs.leech.collectLeechCards({
-      rows,
-      fsrsStore: this._ensureFsrsStore(),
-      threshold: cfg.leechThreshold,
-    });
+    const leeches = await scheduler.listLeeches({ threshold: cfg.leechThreshold });
     if (!leeches.length) {
       new Notice(`当前没有达到阈值（≥${cfg.leechThreshold} 次遗忘）的顽固错题（Leech）。`, 6000);
       return [];
@@ -2764,44 +2718,14 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async openCardReview() {
-    if (this.isBuiltInFsrsEnabled()) {
-      const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
-        .filter(row => row?.fm?.type === 'card' && row?.tfile && row.fm.status !== 'done' && row.fm.status !== 'dismissed')
-        .slice(0, 500);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const dueFlags = await Promise.all(rows.map(async row => {
-        try { return await this._fsrsCardNoteIsDue(row.tfile, today); } catch { return false; }
-      }));
-      const paths = rows.filter((_row, index) => dueFlags[index]).map(row => row.tfile.path);
-      if (!paths.length) {
-        new Notice('今天没有到期卡片。');
-        return;
-      }
-      await this._openReviewView('cards', paths);
+    const scheduler = this.getActiveCardScheduler();
+    if (!scheduler || !scheduler.isReady()) {
+      this._notifyCardSchedulerUnavailable(scheduler);
       return;
     }
-    if (!this.isSpacedRepetitionReady()) {
-      new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
-      return;
-    }
-    const pool = await this.buildDuePool({ skipCurrent: false });
-    let paths = pool
-      .filter(item => item.fm?.type === 'card' && item.tfile)
-      .map(item => item.tfile.path);
-    if (!paths.length) {
-      // Card review should work even when the mixed reading queue has cards
-      // disabled; fall back to the card rows themselves.
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const rows = this.getIRRows()
-        .filter(row => row.fm?.type === 'card' && row.tfile && row.fm.status !== 'done' && row.fm.status !== 'dismissed')
-        .slice(0, 500);
-      const due = await Promise.all(rows.map(async row => {
-        try { return await this._cardIsDue(row.tfile, today); } catch { return false; }
-      }));
-      paths = rows.filter((row, index) => due[index]).map(row => row.tfile.path);
-    }
+    const todayIso = this._fsrsTodayIso(new Date());
+    const dueCards = await scheduler.listDueCards(todayIso);
+    const paths = Array.from(new Set(dueCards.map(item => item.filePath).filter(Boolean)));
     if (!paths.length) {
       new Notice('今天没有到期卡片。');
       return;
@@ -3094,8 +3018,13 @@ class MemoFlowPlugin extends BasePlugin {
     });
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
     const preview = built.selected.length > 24 ? `${built.selected.slice(0, 24)}…` : built.selected;
-    const srSuffix = this.isSpacedRepetitionReady() ? '' : '（启用 Spaced Repetition 后才能复习）';
-    new Notice(`已生成挖空卡：${created.name} · [${preview}]${srSuffix}`, 6000);
+    const activeScheduler = this.getActiveCardScheduler();
+    const cardSuffix = activeScheduler?.isReady()
+      ? ''
+      : (activeScheduler?.id === 'spaced-repetition'
+        ? '（启用 Spaced Repetition 或切换为内置 FSRS 后才能复习）'
+        : '（闪卡调度引擎未就绪）');
+    new Notice(`已生成挖空卡：${created.name} · [${preview}]${cardSuffix}`, 6000);
     return created;
   }
 
@@ -3124,8 +3053,14 @@ class MemoFlowPlugin extends BasePlugin {
           question: value.question,
           answer: value.answer,
         });
-        const srReady = this.isSpacedRepetitionReady();
-        new Notice(`卡片已创建：${created.name}${srReady ? '' : '（启用 Spaced Repetition 后才能复习）'}`, 6000);
+        const activeScheduler = this.getActiveCardScheduler();
+        const cardReady = Boolean(activeScheduler && activeScheduler.isReady());
+        const suffix = cardReady
+          ? ''
+          : (activeScheduler?.id === 'spaced-repetition'
+            ? '（启用 Spaced Repetition 或切换为内置 FSRS 后才能复习）'
+            : '（闪卡调度引擎未就绪）');
+        new Notice(`卡片已创建：${created.name}${suffix}`, 6000);
         if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
         const leaf = this.app.workspace.getLeaf('tab');
         await leaf.openFile(created.file);
