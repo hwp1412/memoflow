@@ -1,4 +1,4 @@
-name: Release Obsidian plugin
+name: Release MemoFlow
 
 on:
   push:
@@ -20,16 +20,19 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm run build
-      - name: Verify tag matches manifest
-        run: test "${GITHUB_REF_NAME}" = "$(node -p "require('./manifest.json').version")"
+      - run: npm run verify:memoflow
+      - name: Verify tag matches manifest and built artifacts
+        run: |
+          test "${GITHUB_REF_NAME}" = "$(node -p "require('./manifest.json').version")"
+          test "${GITHUB_REF_NAME}" = "$(node -p "require('./dist/memoflow/manifest.json').version")"
+          test "memoflow" = "$(node -p "require('./dist/memoflow/manifest.json').id")"
       - name: Attest release assets
         uses: actions/attest@v4
         with:
           subject-path: |
-            main.js
-            manifest.json
-            styles.css
+            dist/memoflow/main.js
+            dist/memoflow/manifest.json
+            dist/memoflow/styles.css
       - name: Create draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -37,5 +40,5 @@ jobs:
           gh release create "${GITHUB_REF_NAME}"
           --draft
           --generate-notes
-          --title "Incremental Reading Toolkit ${GITHUB_REF_NAME}"
-          main.js manifest.json styles.css
+          --title "MemoFlow ${GITHUB_REF_NAME}"
+          dist/memoflow/main.js dist/memoflow/manifest.json dist/memoflow/styles.css

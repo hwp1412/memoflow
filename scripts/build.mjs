@@ -42,6 +42,9 @@ async function ensureEmpty(dir) {
 
 async function buildPlugin() {
   const e2eTestBuild = process.argv.includes('--e2e');
+  const manifestPath = path.join(root, 'manifest.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const version = manifest.version || '0.0.0';
   await ensureEmpty(distDir);
   await build({
     entryPoints: [path.join(root, 'src', 'main.js')],
@@ -59,8 +62,8 @@ async function buildPlugin() {
     logLevel: 'info',
     banner: {
       js: e2eTestBuild
-        ? '/* MemoFlow 0.1.0 — E2E TEST BUILD (not for release). Forked from Incremental Reading Toolkit 1.1.8 (MIT). */'
-        : '/* MemoFlow 0.1.0 — paper-and-ink study console. Forked from Incremental Reading Toolkit 1.1.8 (MIT). */',
+        ? `/* MemoFlow ${version} — E2E TEST BUILD (not for release). Forked from Incremental Reading Toolkit 1.1.8 (MIT). */`
+        : `/* MemoFlow ${version} — paper-and-ink study console. Forked from Incremental Reading Toolkit 1.1.8 (MIT). */`,
     },
   });
 
@@ -70,11 +73,11 @@ async function buildPlugin() {
   const cardCss = await readFile(path.join(root, 'src', 'ui', 'card-modal.css'), 'utf8');
   const refineCss = await readFile(path.join(root, 'src', 'ui', 'refine.css'), 'utf8');
   const reviewCss = await readFile(path.join(root, 'src', 'ui', 'review.css'), 'utf8');
-  const combined = `/* MemoFlow 0.1.0 — styles: upstream Incremental Reading Toolkit 1.1.8 + MemoFlow dashboard + reading bar + card modal + refine. */\n\n${upstreamCss.trimEnd()}\n\n/* ===== MemoFlow dashboard ===== */\n\n${memoCss.trimEnd()}\n\n/* ===== MemoFlow reading bar ===== */\n\n${readingCss.trimEnd()}\n\n/* ===== MemoFlow card modal ===== */\n\n${cardCss.trimEnd()}\n\n/* ===== MemoFlow refine ===== */\n\n${refineCss.trimEnd()}\n\n/* ===== MemoFlow unified review ===== */\n\n${reviewCss.trimEnd()}\n`;
+  const combined = `/* MemoFlow ${version} — styles: upstream Incremental Reading Toolkit 1.1.8 + MemoFlow dashboard + reading bar + card modal + refine. */\n\n${upstreamCss.trimEnd()}\n\n/* ===== MemoFlow dashboard ===== */\n\n${memoCss.trimEnd()}\n\n/* ===== MemoFlow reading bar ===== */\n\n${readingCss.trimEnd()}\n\n/* ===== MemoFlow card modal ===== */\n\n${cardCss.trimEnd()}\n\n/* ===== MemoFlow refine ===== */\n\n${refineCss.trimEnd()}\n\n/* ===== MemoFlow unified review ===== */\n\n${reviewCss.trimEnd()}\n`;
   await writeFile(path.join(distDir, 'styles.css'), combined, 'utf8');
 
-  await cp(path.join(root, 'plugin', 'manifest.json'), path.join(distDir, 'manifest.json'));
-  console.log(`[build] plugin -> ${path.relative(root, distDir)}`);
+  await cp(manifestPath, path.join(distDir, 'manifest.json'));
+  console.log(`[build] plugin (${version}) -> ${path.relative(root, distDir)}`);
 }
 
 async function buildPreview() {

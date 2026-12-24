@@ -1,4 +1,4 @@
-name: Verify plugin
+name: Verify MemoFlow
 
 on:
   push:
@@ -19,3 +19,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - name: Run UTC timezone regression tests
+        env:
+          TZ: UTC
+        run: npm test

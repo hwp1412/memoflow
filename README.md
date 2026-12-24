@@ -2,7 +2,7 @@
 
 MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidian 里运行的插件。它 fork 自 [Incremental Reading Toolkit 1.1.8](https://github.com/kja140/incremental-reading)（MIT），在其摘录、知识树、队列与 Spaced Repetition 集成之上，用 **MF-US-1 统一调度** 重建了阅读与调度体验，并提供纸墨风的「今日学习」总览台。
 
-> 当前版本 **1.0.0**。作者：**三斤的多多 / DeepSeek**。桌面端已验证；移动端/窄屏仍在验收中（见下方「已知限制」）。
+> 当前版本 **1.0.3**。作者：**三斤的多多 / DeepSeek**。桌面端已验证；移动端/窄屏仍在验收中（见下方「平台」与「已知限制」）。
 
 ## 安装
 
@@ -133,7 +133,7 @@ MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidi
 
 当前测试库已经按下面这条链路跑通：
 
-1. **导入书籍**：`npm run seed:book` 会把 `插件开发/书籍/被讨厌的勇气.pdf` 复制到测试库，并创建 265 页的 `被讨厌的勇气` 来源；
+1. **导入书籍**：设置 `MF_BOOK_PDF=/path/to/book.pdf` 后运行 `npm run seed:book`，会把测试 PDF 复制到隔离测试库并创建书籍来源；
 2. **进入每日流**：ribbon 打开总览 → 开始今日学习；来源/摘录按优先级和到期日排进 session，PDF 来源直接用 Obsidian 原生阅读器打开；
 3. **阅读并保留阅读点**：打开来源，顶部显示 `P11`、`p.5 / 265`；点「评阅并下一项」会问你读到的页码，写入 `read_point`，再打开下一项；
 4. **摘录**：命令「生成时间戳摘录」或选中文字；新摘录带 `**来源**：[[...pdf#page=5|被讨厌的勇气 · p.5]]`；可打开原笔记继续处理；
@@ -143,8 +143,6 @@ MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidi
 8. **过载**：总览页「过载处理」→ 选 Mercy 窗口，逾期主题被摊平，逾期数归零。
 
 更细的复现步骤与预期结果见 [docs/WORKFLOW-TEST.md](docs/WORKFLOW-TEST.md)。
-
-个人日常流程与备份见 [docs/PERSONAL-CHEATSHEET.md](docs/PERSONAL-CHEATSHEET.md)；改动后的手动验收见 [docs/PERSONAL-SMOKE.md](docs/PERSONAL-SMOKE.md)。
 
 ## 时间戳摘录
 
@@ -171,13 +169,13 @@ MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidi
 ## 安装（测试 Vault）
 
 ```bash
-# 在仓库根目录
+# 在仓库根目录（先通过 MF_TEST_VAULT 指定隔离测试库路径）
 node scripts/seed-test-vault.mjs
-node scripts/seed-book-workflow.mjs   # 可选：把《被讨厌的勇气》复制进测试库并建来源
+MF_BOOK_PDF=/path/to/sample.pdf node scripts/seed-book-workflow.mjs   # 可选：导入示例 PDF 来源
 node scripts/build.mjs --install-test
 ```
 
-然后用 Obsidian「打开文件夹作为 Vault」选择 `MemoFlow-Test/`，在设置 → 第三方插件中启用 **MemoFlow** 与 **Spaced Repetition**（测试 Vault 已装 SR 1.15.4）。测试库里另有一个 265 页的 `被讨厌的勇气` 来源，专门用于跑完整工作流；它来自 `插件开发/书籍/`，不会碰 HWP 知识仓库或真实 `supermemo` 库。
+然后用 Obsidian「打开文件夹作为 Vault」选择该隔离测试 Vault，在设置 → 第三方插件中启用 **MemoFlow** 与 **Spaced Repetition**。所有测试脚本都会校验测试库标记，绝不写入日常 Vault。
 
 > ⚠️ 不要同时启用原来的 `incremental-reading-toolkit` 和 `memoflow`：两者注册的 Obsidian 视图类型是全局的，会冲突。测试 Vault 只启用 MemoFlow。
 
@@ -190,30 +188,21 @@ node scripts/build.mjs --install-test
 
 ## 构建与验证
 
-需要 Node ≥ 18；开发期使用本机 DSH 自带的 Node/pnpm。首次构建先安装 esbuild：
+需要 Node ≥ 18。首次构建先安装依赖：
 
 ```bash
-pnpm install        # 或 npm install；只装 esbuild 开发依赖
-node scripts/build.mjs            # 构建 dist/memoflow
-node scripts/build.mjs --preview  # 构建浏览器预览 preview/app.js
-node scripts/build.mjs --preview --install-test
-node scripts/build.mjs && node --test test/*.test.js && node scripts/validate-memoflow.mjs
-node scripts/screenshot.mjs       # Edge headless 生成亮/暗/窄屏截图
+npm ci
+npm run build:memoflow            # 构建 dist/memoflow
+npm run preview:memoflow          # 构建浏览器预览 preview/app.js
+npm run verify:memoflow           # 构建 + 产物校验 + 发布元数据校验 + 全量单元测试
+TZ=UTC npm test                   # UTC 时区回归测试
 ```
 
-`package.json` 中的等价脚本：
-
-```bash
-node scripts/build.mjs
-node --test test/*.test.js
-node scripts/validate-memoflow.mjs
-```
-
-构建产物 `dist/memoflow/main.js` 是 esbuild 打包后的 CJS；上游源文件 `main.js`、`*-core.js`、测试与 `styles.css` 保持 1.1.8 原样。新增 UI/数据层全部在 `src/`；构建时由 esbuild 插件只替换上游的用户可见字符串（`src/i18n/base-zh.js`），不修改调度逻辑。
+构建产物 `dist/memoflow/{main.js,manifest.json,styles.css}` 由 esbuild 打包生成；根目录 `manifest.json` 是插件唯一权威清单。构建时由 esbuild 插件将上游用户可见字符串中文化（`src/i18n/base-zh.js`），并自动剥离测试专用 E2E 命令。
 
 ## 浏览器预览
 
-`preview/index.html` 可直接打开，或用本地静态服务：
+先运行 `npm run preview:memoflow` 生成 `preview/app.js`，再用本地静态服务打开 `preview/index.html`：
 
 ```bash
 python3 -m http.server 8080
@@ -222,167 +211,16 @@ python3 -m http.server 8080
 
 支持 `?theme=dark`、`?empty=1`、`?w=390`（固定宽度模拟手机）、`?bare=1`。
 
-## 与上游的关系
+## 与上游及 SuperMemo 的关系
 
-- 上游：`kja140/incremental-reading`，tag `1.1.8`，commit `9875675ef419c280ed2bc894d0d6259bcc617c78`。
-- LICENSE 保留 MIT 与上游版权声明；README 下方保留上游文档。
-- 上游的调度算法、Spaced Repetition 集成、知识树、队列、PDF 视图均未改写；设置页由 MemoFlow 的 `src/views/settings-tab.js` 以中文重写，命令名/顶层菜单通过子类覆盖中文化。
-- 本 fork 新增：`src/` 页面层、中文设置页/命令/菜单/提示/使用指南、阅读操作条与标题栏入口、时间戳摘录与 PDF 页码引用、摘录制卡/Cloze 卡片、卡片待复习统计、队列优先级、子集复习、自动过载、开始学习/卡片复习、剪贴板摘录、`plugin/manifest.json`（`memoflow`，`isDesktopOnly:false`）、移动端 Vault 内 PDF 守卫、预览与测试 Vault。
-
----
-
-## Upstream documentation (Incremental Reading Toolkit 1.1.8)
-
-<p align="center">
-  <img src="docs-site/static/img/favicon.svg" width="88" height="88" alt="Incremental Reading Toolkit logo">
-</p>
-
-<h1 align="center">Incremental Reading Toolkit</h1>
-
-<p align="center">
-  Turn long-form reading into scheduled topics, focused extracts, and durable flashcards—without leaving Obsidian.
-</p>
-
-<p align="center">
-  <a href="https://incremental-reading.kjames.xyz/">Documentation</a>
-  · <a href="docs/USER-GUIDE.md">User guide</a>
-  · <a href="https://github.com/kja140/incremental-reading/releases">Releases</a>
-  · <a href="CHANGELOG.md">Changelog</a>
-</p>
-
-<p align="center">
-  <img alt="GitHub release" src="https://img.shields.io/github/v/release/kja140/incremental-reading?style=flat-square">
-  <img alt="License" src="https://img.shields.io/github/license/kja140/incremental-reading?style=flat-square">
-  <img alt="Obsidian 1.12.7+" src="https://img.shields.io/badge/Obsidian-1.12.7%2B-7c3aed?style=flat-square">
-</p>
-
----
-
-Incremental Reading Toolkit helps you read long sources a little at a time, revisit them on a useful schedule, extract the parts that matter, and turn those extracts into flashcards. It works with Markdown notes, PDFs, clipboard content, and images.
-
-Topic scheduling uses a progress-aware **A-Factor**. Flashcard scheduling and grading are handled by the actively maintained [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition) community plugin.
-
-> [!IMPORTANT]
-> MemoFlow sets `isDesktopOnly: false`. On mobile it can open vault PDFs at a page through Obsidian's native viewer; external filesystem PDFs and selection-level extraction are desktop/experimental only. See `docs/MOBILE-CHECKLIST.md`.
-
-## At a glance
-
-| Material | Role in the workflow | Scheduling |
-|:--|:--|:--|
-| 📖 **Sources** | Articles, books, videos, and long notes you revisit in portions | Reading queue + A-Factor |
-| ✂️ **Extracts** | Focused passages linked back to their parent source | Reading queue + A-Factor |
-| 🃏 **Cards** | Native Markdown flashcards in `#flashcards/incremental-reading` | Spaced Repetition plugin |
-
-```text
-Source → Read a portion → Extract the useful part → Make a card → Review
-   ↑              A-Factor schedules topics              Spaced Repetition ↑
-```
-
-## Highlights
-
-| | Feature | What it gives you |
-|:--:|:--|:--|
-| 🔀 | **Mixed learning queue** | Alternates priority-aware reading topics with Spaced Repetition card notes. |
-| 🧠 | **Progress-aware scheduling** | Recomputes topic intervals from remaining pages or seconds, with pace controls and a stall guard. |
-| ✂️ | **Fast capture** | Creates extracts from selected text, the clipboard, or a PDF and links them to their parent. |
-| 🃏 | **Flexible flashcards** | Creates cards from text, images, inline syntax, and image occlusion. |
-| 🌳 | **Knowledge tree** | Shows source and extract relationships with filtering, ordering, and drag-to-reparent. |
-| 📋 | **Reading queue** | Keeps today’s session, overdue work, new material, and active topics visible in the sidebar. |
-| 📊 | **Analytics dashboard** | Shows session health, a 14-day review graph, queue workload, collection mix, and lifetime totals. |
-| 📄 | **Integrated PDF reader** | Opens vault or external PDFs with page navigation and saved read points. |
-
-Inline-card export understands `Q:: … ::A::`, `{{c1::…}}`, and `==highlight==` syntax and converts it into native Spaced Repetition card notes.
-
-## Installation
-
-### Community Plugins
-
-1. Open **Settings → Community plugins** in Obsidian.
-2. Install and enable **Spaced Repetition**.
-3. Search for **Incremental Reading Toolkit**, then install and enable it.
-4. Run **Incremental Reading Toolkit: Run setup check** from the plugin settings.
-
-Card creation writes Spaced Repetition-compatible Markdown. Topic scheduling remains available if Spaced Repetition is missing, and card-review commands will show an installation reminder.
-
-### Manual installation
-
-1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [release](https://github.com/kja140/incremental-reading/releases).
-2. Copy them into `<vault>/.obsidian/plugins/incremental-reading-toolkit/`.
-3. Install and enable **Spaced Repetition**.
-4. Reload Obsidian, then enable **Incremental Reading Toolkit**.
-
-## Five-minute workflow
-
-1. **Capture a source.** Open **Capture or create…**, then choose **Import clipping (active note)** or **New source**.
-2. **Build the queue.** Run **Build today's session queue** once, then run **Next element**.
-3. **Keep the valuable parts.** Select important text and run **Extract selection**.
-4. **Schedule the return.** Leave the cursor where you stopped, then run **Grade current reading topic**.
-5. **Create recall material.** Run **Flashcard from clipboard**. When **Next element** opens a card note, Spaced Repetition starts automatically and the accepted review finishes that queue entry.
-
-For recommended keybindings and complete note, PDF, card, queue, and date workflows, open the [user guide](docs/USER-GUIDE.md). You can also run **Open user guide** inside Obsidian.
-
-> [!NOTE]
-> Upgrading from a pre-release development build? Open **Advanced tools…** and run **Migrate legacy cards to Spaced Repetition** once. It preserves card content and source links while replacing legacy scheduling fields.
-
-## Command reference
-
-| Command | Purpose |
-|:--|:--|
-| **Build today's session queue** | Explicitly calculate and save today's scheduled queue. |
-| **Next element** | Open the following saved queue path without recalculating collection views; automatically start SR when it is a card. |
-| **Grade current reading topic** | Grade and schedule the current source or extract without navigating. Cards finish automatically in SR. |
-| **Extract selection** | Turn selected source text into a linked extract. |
-| **Flashcard from clipboard** | Create a native Spaced Repetition card from clipboard text. |
-| **Capture or create…** | New/imported sources, PDF-aware extracts, image cards, image extracts, and occlusions. |
-| **Current element actions…** | Done/reset (including cards), dismiss, postpone, schedule, priority, parent/PDF navigation, read points, and checkpoints. |
-| **Open Toolkit view…** | Dashboard, analytics, queue, knowledge tree, or user guide. |
-| **Advanced tools…** | Subset/overload tools, splits, tree editing, migration, inline-card export, and diagnostics. |
-
-## Settings
-
-Settings are grouped by workflow and include plain-language descriptions.
-
-| Section | Configure |
-|:--|:--|
-| **Scheduling** | Reading intervals, progress awareness, A-Factor bounds, pace adjustments, and the stall guard. |
-| **Queue** | Mixed-card behaviour, ordering, filters, and session display. |
-| **Inline cards** | Question/answer and cloze parsing patterns. |
-| **Spaced Repetition** | Dependency status, deck tag, and multiline card separators. |
-| **Knowledge tree** | Multi-select Done/Reset actions, branch warnings, completion visibility, and expansion state. |
-| **Paths** | Every plugin-managed source, extract, card, category, attachment, dashboard, and log path. |
-| **General** | Date convention, extract highlight colour, and diagnostic logging. |
-
-Use **Run setup check** at the top of the settings page to verify the Spaced Repetition dependency, folder separation, A-Factor bounds, and card separators. Each path setting has a reset-to-default button. Configure card algorithms and review behaviour in Spaced Repetition itself.
-
-## Privacy and permissions
-
-Incremental Reading Toolkit is local-first: no telemetry, advertisements, account requirement, or built-in update mechanism.
-
-| Permission | Behaviour |
-|:--|:--|
-| **Clipboard** | Reads text or images only after you run a clipboard capture command. |
-| **External files** | Reads only the local PDF stored in the active source’s `pdf_path`; it does not modify the PDF. EPUB is not supported. |
-| **Network** | Makes no plugin-initiated network requests. Opening a YouTube embed allows Obsidian to connect to YouTube. |
-| **Vault** | Enumerates configured toolkit folders and writes only to configured plugin paths. Migrations require an explicit command. |
-
-## Design lineage
-
-The toolkit is inspired by [SuperMemo’s incremental reading](https://help.supermemo.org/wiki/Incremental_reading) workflow and [bjsi’s Incremental Writing plugin](https://github.com/bjsi/incremental-writing) for Obsidian.
-
-SuperMemo established the model of importing sources, revisiting prioritized portions, extracting important material, and turning it into durable question-and-answer knowledge. Incremental Writing demonstrated how prioritized, scheduled queues can feel native inside an Obsidian vault.
-
-This is an independent plugin and is not affiliated with or endorsed by SuperMemo or the Incremental Writing project. See [SuperMemo workflow alignment](docs/SUPERMEMO-ALIGNMENT.md) for a feature-by-feature comparison and the intentional differences.
-
-## Development
-
-```bash
-npm install
-npm run check
-```
-
-`main.js` is the shipped plugin. `tree-core.js` contains the pure, Obsidian-free tree logic that is unit-tested and inlined into `main.js`; a regression test keeps both copies synchronized.
-
-See [RELEASING.md](RELEASING.md) for the release and Community Plugins submission checklist.
+- 本项目 fork 自 [Incremental Reading Toolkit 1.1.8](https://github.com/kja140/incremental-reading)（MIT，commit `9875675ef419c280ed2bc894d0d6259bcc617c78`），[LICENSE](LICENSE) 完整保留 MIT 协议与上游版权声明。
+- 本项目受 [SuperMemo 增量阅读](https://help.supermemo.org/wiki/Incremental_reading) 与 [Incremental Writing](https://github.com/bjsi/incremental-writing) 启发，属于面向 Obsidian 的独立实现，与 SuperMemo 官方无隶属关系。工作流对照见 [docs/SUPERMEMO-ALIGNMENT.md](docs/SUPERMEMO-ALIGNMENT.md)，MF-US-1 调度算法规范见 [docs/MF-US-1-SPEC.md](docs/MF-US-1-SPEC.md)。
+- 更多用户手册与发布说明：
+  - [使用指南](docs/USER-GUIDE.md)
+  - [Spaced Repetition 配置说明](docs/SR-SETUP.md)
+  - [移动端/多端验收清单](docs/MOBILE-CHECKLIST.md)
+  - [更新日志](CHANGELOG.md)
+  - [发布清单](RELEASING.md)
 
 ## License
 
