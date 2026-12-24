@@ -1,0 +1,47 @@
+filters:
+  and:
+    - type == "source"
+    - or:
+        - source_type == "pdf"
+        - pdf_vault_path
+
+formulas:
+  progress_pct: 'if(total_pages > 0, round(read_point / total_pages * 100), 0)'
+
+properties:
+  priority:
+    displayName: 优先级
+  read_point:
+    displayName: 当前页
+  total_pages:
+    displayName: 总页数
+  mf_ideal_due:
+    displayName: 理想到期
+  mf_interval_days:
+    displayName: 间隔(天)
+  status:
+    displayName: 状态
+  pdf_vault_path:
+    displayName: PDF路径
+
+views:
+  - type: table
+    name: PDF 阅读进度
+    order:
+      - file.name
+      - priority
+      - read_point
+      - total_pages
+      - formula.progress_pct
+      - mf_ideal_due
+      - mf_interval_days
+      - status
+      - pdf_vault_path
+    sort:
+      - property: priority
+        direction: ASC
+      - property: read_point
+        direction: DESC
+    groupBy:
+      property: status
+      direction: ASC

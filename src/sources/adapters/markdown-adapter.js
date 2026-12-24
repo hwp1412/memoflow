@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeLocator } = require('../locator.js');
+const { normalizeVaultPath, normalizeLocator, createOpenResult } = require('../locator.js');
 
 function createMarkdownAdapter() {
   return {
@@ -20,11 +20,67 @@ function createMarkdownAdapter() {
       return ctx.sourceFile || null;
     },
 
-    async openSource(sourceFile, fm, ctx = {}) {
-      if (typeof ctx.openMarkdownDefault === 'function') {
-        return ctx.openMarkdownDefault(sourceFile, fm);
+    async openSource(sourceFile, fm = null, ctx = {}) {
+      const line = Number(ctx.locator?.line) || Number(fm?.read_point_line) || null;
+      const loc = normalizeLocator({ kind: 'md', line, quote: ctx.locator?.quote || null });
+      const normalizedPath = sourceFile?.path
+        ? normalizeVaultPath(sourceFile.path, { normalizePath: ctx.normalizePath })
+        : null;
+
+      if (!sourceFile) {
+        return createOpenResult({
+          ok: false,
+          kind: 'md',
+          mode: 'failed',
+          sourceId: fm?.mf_id || null,
+          notePath: null,
+          targetPath: null,
+          locator: loc,
+          code: 'SOURCE_NOT_FOUND',
+          message: '找不到对应的 Markdown 笔记。',
+        });
       }
-      return null;
+
+      if (typeof ctx.openMarkdownDefault === 'function') {
+        await ctx.openMarkdownDefault(sourceFile, fm, { locator: loc, openMode: ctx.openMode, focus: ctx.focus });
+      } else {
+        const workspace = ctx.app?.workspace || ctx.plugin?.app?.workspace;
+        if (!workspace || typeof workspace.getLeaf !== 'function') {
+          return createOpenResult({
+            ok: false,
+            kind: 'md',
+            mode: 'failed',
+            sourceId: fm?.mf_id || null,
+            notePath: normalizedPath,
+            targetPath: normalizedPath,
+            locator: loc,
+            code: 'OPEN_HANDLER_UNAVAILABLE',
+            message: '缺少可用的 Markdown 打开器。',
+          });
+        }
+        const newLeaf = ctx.openMode === 'tab' ? 'tab' : (ctx.openMode === 'split' ? 'split' : false);
+        const leaf = workspace.getLeaf(newLeaf);
+        await leaf.openFile(sourceFile);
+        if (ctx.focus !== false && typeof workspace.setActiveLeaf === 'function') {
+          workspace.setActiveLeaf(leaf, { focus: true });
+        }
+        if (line && line > 0 && leaf?.view?.editor && typeof leaf.view.editor.setCursor === 'function') {
+          const zeroLine = Math.max(0, Math.floor(line) - 1);
+          leaf.view.editor.setCursor({ line: zeroLine, ch: 0 });
+          leaf.view.editor.scrollIntoView?.({ from: { line: zeroLine, ch: 0 }, to: { line: zeroLine, ch: 0 } }, true);
+        }
+      }
+
+      return createOpenResult({
+        ok: true,
+        kind: 'md',
+        mode: ctx.preferNoteShell ? 'note-shell' : 'native-source',
+        sourceId: fm?.mf_id || null,
+        notePath: normalizedPath,
+        targetPath: normalizedPath,
+        locator: loc,
+        code: 'OK',
+      });
     },
 
     readCurrentLocator(view) {

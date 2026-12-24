@@ -1,0 +1,47 @@
+filters:
+  and:
+    - type == "source"
+    - status == "active"
+    - priority <= 30
+
+properties:
+  priority:
+    displayName: 优先级
+  source_type:
+    displayName: 来源格式
+  mf_ideal_due:
+    displayName: 理想到期
+  mf_not_before:
+    displayName: 行政延期至
+  mf_interval_days:
+    displayName: 间隔(天)
+  review_count:
+    displayName: 评阅次数
+  read_point:
+    displayName: 读点
+  date_added:
+    displayName: 添加日期
+  mf_id:
+    displayName: 稳定ID
+
+views:
+  - type: table
+    name: 高优先级来源
+    order:
+      - file.name
+      - priority
+      - source_type
+      - mf_ideal_due
+      - mf_not_before
+      - mf_interval_days
+      - review_count
+      - read_point
+      - date_added
+    sort:
+      - property: priority
+        direction: ASC
+      - property: mf_ideal_due
+        direction: ASC
+    groupBy:
+      property: source_type
+      direction: ASC
