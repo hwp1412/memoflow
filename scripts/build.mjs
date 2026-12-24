@@ -57,6 +57,7 @@ async function buildPlugin() {
     charset: 'utf8',
     external: ['obsidian', 'fs', 'url'],
     plugins: [localizeBasePlugin({ includeE2E: e2eTestBuild })],
+    minifyWhitespace: true,
     sourcemap: false,
     legalComments: 'none',
     logLevel: 'info',
