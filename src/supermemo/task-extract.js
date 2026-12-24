@@ -135,9 +135,9 @@ function planTaskExtract({
   };
   if (sourceTitle) frontmatter.source = `[[${sourceTitle}]]`;
   if (parentTitle) frontmatter.parent = `[[${parentTitle}]]`;
-  if (mfId) frontmatter.mf_id = mfId;
-  if (mfParentId) frontmatter.mf_parent_id = mfParentId;
-  if (mfRootId) frontmatter.mf_root_id = mfRootId;
+  if (mfId) frontmatter.mf_id = mfId.toLowerCase();
+  if (mfParentId) frontmatter.mf_parent_id = mfParentId.toLowerCase();
+  if (mfRootId) frontmatter.mf_root_id = mfRootId.toLowerCase();
   if (estimatedMinutes != null) frontmatter.estimated_minutes = estimatedMinutes;
   frontmatter.cssclasses = ['memoflow-extract', 'memoflow-task-extract'];
   frontmatter.tags = mergedTags;

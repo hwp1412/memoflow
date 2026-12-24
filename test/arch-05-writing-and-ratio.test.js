@@ -28,9 +28,13 @@ test('incremental-writing creates outline and sections reusing standard MF-US-1 
     ],
     priority: 50,
     today: '2026-12-25',
+    mfId: 'DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD',
   });
 
   assert.equal(plan.ok, true);
+  assert.equal(plan.outline.frontmatter.mf_id, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+  assert.equal(plan.sections[0].frontmatter.mf_parent_id, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+  assert.equal(plan.sections[0].frontmatter.mf_root_id, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd');
   assert.equal(isWritingOutline(plan.outline.frontmatter), true);
   assert.equal(plan.outline.frontmatter.type, 'source');
   assert.equal(plan.outline.frontmatter.mf_interval_days, 3); // MF-US-1 P50 source I0=3

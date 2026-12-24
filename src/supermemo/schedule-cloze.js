@@ -129,6 +129,9 @@ function planScheduledCloze(
       return { ok: false, code: 'E_ID_FORMAT', message: `${field} 必须为合法 UUIDv4 字符串。` };
     }
   }
+  if (noteMfId && mfParentId && noteMfId.toLowerCase() === mfParentId.toLowerCase()) {
+    return { ok: false, code: 'E_CYCLE_DETECTED', message: '拒绝循环父子关系：mf_id 不能等于 mf_parent_id。' };
+  }
 
   const cardCount = countClozeCards(normalizedQuestion);
   let normalizedSubIds = [];

@@ -134,6 +134,15 @@ test('schedule-cloze builds Agent 1 cardUids/anchors and Agent 2 schedulerSeedPl
   });
   assert.equal(wrongSubCount.ok, false);
   assert.equal(wrongSubCount.code, 'E_SUB_CARD_IDS_MISMATCH');
+
+  const cycleCloze = planScheduledCloze({
+    question: 'Self ==1;;cycle== test.',
+    today: '2026-12-25',
+    noteMfId: NOTE_UUID.toUpperCase(),
+    mfParentId: NOTE_UUID,
+  });
+  assert.equal(cycleCloze.ok, false);
+  assert.equal(cycleCloze.code, 'E_CYCLE_DETECTED');
 });
 
 // --- Host Wiring Bridge ---
@@ -180,7 +189,11 @@ test('host-wiring reports AWAITING_DEPENDENCY gracefully before Wave 4 and execu
     identityIndex: {
       mintUuid: () => NOTE_UUID,
       mintSubCardId: () => `1000000${++subSeq}`,
-      resolveIdByPath: p => (p === 'Sources/Book.md' ? ROOT_UUID : null),
+      resolveIdByPath: p => (
+        p === 'Sources/Book.md'
+          ? ROOT_UUID
+          : (p === 'Extracts/Ch1.md' ? PARENT_UUID : null)
+      ),
       register: (id, p) => registeredIds.push({ id, path: p }),
     },
     schedulerRegistry: {
@@ -220,11 +233,15 @@ test('host-wiring reports AWAITING_DEPENDENCY gracefully before Wave 4 and execu
 
   const clozeRes = await wired.executeScheduleCloze({
     question: 'Wired ==1;;card== test.',
+    parentPath: 'Extracts/Ch1.md',
+    sourcePath: 'Sources/Book.md',
     initialDueDate: '2027-01-06',
   });
   assert.equal(clozeRes.ok, true);
   assert.equal(clozeRes.applied, true);
   assert.equal(clozeRes.schedulerSeeded, true);
+  assert.equal(clozeRes.plan.frontmatter.mf_parent_id, PARENT_UUID);
+  assert.equal(clozeRes.plan.frontmatter.mf_root_id, ROOT_UUID);
   assert.equal(seededBatches.length, 1);
   assert.equal(seededBatches[0].seedPlan[0].cardUid, `${NOTE_UUID}::10000001`);
   assert.equal(registeredIds.length, 2);

@@ -340,7 +340,7 @@ function planAutoPostpone(
     }
 
     const overCountExcess = countThreshold != null && (keptTodayItems.length + protectedItems.length) >= countThreshold;
-    if (selectedIdSet.has(entry.stableId) && !overCountExcess && !forcePreview) {
+    if (selectedIdSet.has(entry.stableId) && !overCountExcess) {
       keptTodayItems.push({
         stableId: entry.stableId,
         priority: entry.priority,
@@ -349,20 +349,8 @@ function planAutoPostpone(
         estimatedMinutes: entry.estimatedMinutes,
         reason: 'WITHIN_TODAY_BUDGET',
       });
-    } else if (!selectedIdSet.has(entry.stableId) || overCountExcess || forcePreview) {
-      // When forcePreview is true, still keep budget-selected items unless they exceed budget/count.
-      if (selectedIdSet.has(entry.stableId) && !overCountExcess && totalCandidateMinutes <= minutesThreshold) {
-        keptTodayItems.push({
-          stableId: entry.stableId,
-          priority: entry.priority,
-          idealDue: entry.idealDue,
-          effectiveDue: entry.effectiveDue,
-          estimatedMinutes: entry.estimatedMinutes,
-          reason: 'WITHIN_TODAY_BUDGET',
-        });
-      } else {
-        toPostpone.push({ entry, topic });
-      }
+    } else {
+      toPostpone.push({ entry, topic });
     }
   }
 

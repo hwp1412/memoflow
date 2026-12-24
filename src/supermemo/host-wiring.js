@@ -152,14 +152,29 @@ function createSuperMemoHostBridge(deps = {}) {
     const schedulerId = input.schedulerId || activeScheduler?.id || 'builtin-fsrs';
 
     let noteMfId = input.noteMfId || null;
+    let mfParentId = input.mfParentId || null;
+    let mfRootId = input.mfRootId || null;
     if (!noteMfId && identityIndex && hasFn(identityIndex, 'mintUuid')) {
       noteMfId = identityIndex.mintUuid();
+    }
+    if (!mfParentId && input.parentPath && identityIndex && hasFn(identityIndex, 'resolveIdByPath')) {
+      mfParentId = identityIndex.resolveIdByPath(input.parentPath) || null;
+    }
+    if (!mfRootId && input.sourcePath && identityIndex && hasFn(identityIndex, 'resolveIdByPath')) {
+      mfRootId = identityIndex.resolveIdByPath(input.sourcePath) || mfParentId;
     }
 
     // Preliminary count so we can mint exact subCardIds if identityIndex is bound.
     let subCardIds = input.subCardIds || null;
     if (!subCardIds && identityIndex && hasFn(identityIndex, 'mintSubCardId')) {
-      const probe = scheduleCloze.planScheduledCloze({ ...input, today, schedulerId, noteMfId });
+      const probe = scheduleCloze.planScheduledCloze({
+        ...input,
+        today,
+        schedulerId,
+        noteMfId,
+        mfParentId,
+        mfRootId,
+      });
       if (!probe.ok) return probe;
       subCardIds = Array.from({ length: probe.cardCount }, () => identityIndex.mintSubCardId());
     }
@@ -169,6 +184,8 @@ function createSuperMemoHostBridge(deps = {}) {
       today,
       schedulerId,
       noteMfId,
+      mfParentId,
+      mfRootId,
       subCardIds,
     });
     if (!plan.ok) return plan;

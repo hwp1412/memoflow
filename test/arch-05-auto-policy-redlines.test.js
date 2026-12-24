@@ -126,6 +126,22 @@ test('MF-US-1 A7 REDLINE: auto-postpone ONLY proposes mf_not_before, protects hi
 
   // Input objects untouched.
   assert.equal(JSON.stringify(topics), beforeJson);
+
+  // Regression: forcePreview: true must produce the exact same allocation as forcePreview: false under overload.
+  const forcedPlan = planAutoPostpone(topics, {
+    today: '2026-12-25',
+    mode: 'unified',
+    windowDays: 7,
+    dailyBudgetMinutes: 30,
+    protectTopPriority: 20,
+    batchId: 'batch-overload-01',
+    forcePreview: true,
+  });
+  assert.equal(forcedPlan.ok, true);
+  assert.deepEqual(forcedPlan.protectedItems, plan.protectedItems);
+  assert.deepEqual(forcedPlan.keptTodayItems, plan.keptTodayItems);
+  assert.deepEqual(forcedPlan.postponedItems, plan.postponedItems);
+  assert.equal(forcedPlan.planHash, plan.planHash);
 });
 
 test('assertPolicyExecutionAllowed enforces confirmation, planHash match, Shadow block, and A7 field guard', () => {

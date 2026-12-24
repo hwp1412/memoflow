@@ -179,8 +179,14 @@ test('task-extract plans, classifies urgency, filters, and isolates tasks from r
     deadline: '2026-12-27',
     today: '2026-12-25',
     tags: ['math', 'research'],
+    mfId: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+    mfParentId: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+    mfRootId: 'CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC',
   });
   assert.equal(plan.ok, true);
+  assert.equal(plan.frontmatter.mf_id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  assert.equal(plan.frontmatter.mf_parent_id, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  assert.equal(plan.frontmatter.mf_root_id, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
   assert.equal(plan.frontmatter.mf_extract_role, 'task');
   assert.equal(plan.frontmatter.mf_task_deadline, '2026-12-27');
   assert.equal(plan.frontmatter.mf_task_status, 'open');

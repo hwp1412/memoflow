@@ -158,9 +158,9 @@ function planDraftSection({
   };
   if (sourceTitle || project) frontmatter.source = `[[${sourceTitle || project}]]`;
   if (parentTitle || project) frontmatter.parent = `[[${parentTitle || project}]]`;
-  if (mfId) frontmatter.mf_id = mfId;
-  if (mfParentId) frontmatter.mf_parent_id = mfParentId;
-  if (mfRootId) frontmatter.mf_root_id = mfRootId;
+  if (mfId) frontmatter.mf_id = mfId.toLowerCase();
+  if (mfParentId) frontmatter.mf_parent_id = mfParentId.toLowerCase();
+  if (mfRootId) frontmatter.mf_root_id = mfRootId.toLowerCase();
   frontmatter.cssclasses = ['memoflow-extract', 'memoflow-writing-draft'];
   frontmatter.tags = normalizeTags(['incremental-reading', 'ir/extract', 'ir/writing', ...normalizeTags(tags)]);
 
@@ -202,6 +202,7 @@ function planWritingOutline({
     return { ok: false, code: 'E_ID_FORMAT', message: 'mf_id 必须为合法 UUID。' };
   }
 
+  const normalizedMfId = mfId ? mfId.toLowerCase() : null;
   const intervalDays = initialIntervalDays({ type: 'source', priority: prioCheck.value });
   const idealDue = addCalendarDays(today, intervalDays);
   const aFactor = initialAFactor('source');
@@ -225,8 +226,8 @@ function planWritingOutline({
       parentTitle: project,
       sourceTitle: project,
       tags,
-      mfParentId: mfId,
-      mfRootId: mfId,
+      mfParentId: normalizedMfId,
+      mfRootId: normalizedMfId,
     });
     if (!plan.ok) return plan;
     plannedSections.push(plan);
@@ -250,7 +251,7 @@ function planWritingOutline({
     mf_writing_stage: 'outline',
     mf_writing_iteration: 0,
   };
-  if (mfId) outlineFrontmatter.mf_id = mfId;
+  if (normalizedMfId) outlineFrontmatter.mf_id = normalizedMfId;
   outlineFrontmatter.tags = normalizeTags(['incremental-reading', 'ir/source', 'ir/writing', ...normalizeTags(tags)]);
 
   const outlineLines = [
