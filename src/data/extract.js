@@ -74,6 +74,10 @@ function buildExtractContent({
   page = null,
   pdfSelection = null,
   pdfRects = null,
+  epubPath = null,
+  epubChapter = null,
+  epubCfi = null,
+  epubQuote = null,
   citation,
 }) {
   const lines = [
@@ -93,6 +97,10 @@ function buildExtractContent({
   if (page != null) lines.push(`page: ${page}`);
   if (pdfSelection) lines.push(`pdf_selection: ${JSON.stringify(String(pdfSelection))}`);
   if (pdfRects) lines.push(`pdf_rects: ${JSON.stringify(String(pdfRects))}`);
+  if (epubPath) lines.push(`epub_vault_path: ${JSON.stringify(String(epubPath))}`);
+  if (epubChapter != null) lines.push(`epub_chapter: ${epubChapter}`);
+  if (epubCfi) lines.push(`epub_cfi: ${JSON.stringify(String(epubCfi))}`);
+  if (epubQuote) lines.push(`epub_quote: ${JSON.stringify(String(epubQuote))}`);
   lines.push('tags:', '  - incremental-reading', '  - ir/extract', '---', '');
   const text = cleanExtractBody(body);
   const footer = citation ? `\n\n---\n\n**来源**：${citation}` : '';

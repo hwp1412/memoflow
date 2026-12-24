@@ -55,15 +55,19 @@ async function buildModel({ plugin, isMobile = false, demo = false, today: today
   const settings = (plugin && plugin.settings) || {};
   const rows = (plugin && typeof plugin.getIRRows === 'function' ? plugin.getIRRows() : []) || [];
   const counts = selectors.buildCounts(rows, today, settings);
-  const srReady = Boolean(plugin && typeof plugin.isSpacedRepetitionReady === 'function' && plugin.isSpacedRepetitionReady());
+  const builtInFsrs = Boolean(plugin && typeof plugin.isBuiltInFsrsEnabled === 'function' && plugin.isBuiltInFsrsEnabled());
+  const srReady = builtInFsrs || Boolean(plugin && typeof plugin.isSpacedRepetitionReady === 'function' && plugin.isSpacedRepetitionReady());
   let cardsDue = 0;
-  if (srReady && typeof plugin._cardIsDue === 'function') {
+  const dueCheck = builtInFsrs && typeof plugin._fsrsCardNoteIsDue === 'function'
+    ? row => plugin._fsrsCardNoteIsDue(row.tfile, today)
+    : (typeof plugin?._cardIsDue === 'function' ? row => plugin._cardIsDue(row.tfile, today) : null);
+  if (srReady && dueCheck) {
     const cardRows = rows
       .filter(row => row?.fm?.type === 'card' && selectors.isTracked(row.fm))
       .slice(0, 500);
     const flags = await Promise.all(cardRows.map(async row => {
       try {
-        return await plugin._cardIsDue(row.tfile, today);
+        return await dueCheck(row);
       } catch {
         return false;
       }

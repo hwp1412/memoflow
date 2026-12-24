@@ -71,12 +71,15 @@ class MemoFlowSettingTab extends PluginSettingTab {
         .setButtonText('打开使用指南')
         .setCta()
         .onClick(() => this.plugin.openUserGuide()));
-    const ready = this.plugin.isSpacedRepetitionReady();
+    const builtInFsrs = Boolean(this.plugin.isBuiltInFsrsEnabled?.());
+    const ready = builtInFsrs || this.plugin.isSpacedRepetitionReady();
     new Setting(section)
       .setName('环境状态')
-      .setDesc(ready
-        ? 'Spaced Repetition 已就绪，可以复习卡片。'
-        : '尚未检测到 Spaced Repetition；复习卡片前请先安装并启用它。')
+      .setDesc(builtInFsrs
+        ? '内置 FSRS 闪卡引擎已就绪（无需安装 Spaced Repetition）。'
+        : (ready
+          ? 'Spaced Repetition 已就绪，可以复习卡片。'
+          : '尚未检测到 Spaced Repetition；复习卡片前请先安装并启用它。'))
       .addButton(button => button
         .setButtonText('运行环境检查')
         .onClick(() => this._runSetupCheck()));
@@ -131,6 +134,12 @@ class MemoFlowSettingTab extends PluginSettingTab {
           await this.plugin.setSchedulerMode(value);
           this.display();
         }));
+    new Setting(sec)
+      .setName('旧库受控迁移向导')
+      .setDesc('若你的库中存在旧格式 MemoFlow/Toolkit 阅读主题，可在此预览差异、自动备份后执行增量迁移，或随时一键回滚。')
+      .addButton(button => button
+        .setButtonText('打开迁移向导')
+        .onClick(() => { void this.plugin.openMigrationWizard?.(); }));
   }
 
   _updateCheck(root) {
@@ -302,15 +311,58 @@ class MemoFlowSettingTab extends PluginSettingTab {
 
   _spacedRepetition(root) {
     const section = root.createDiv({ cls: 'ir-settings-section' });
-    new Setting(section).setName('间隔重复（Spaced Repetition）').setHeading();
+    new Setting(section).setName('闪卡复习引擎（内置 FSRS / SR 兼容）').setHeading();
+    if (!this.plugin.settings.cards) this.plugin.settings.cards = {};
+    const cardSettings = this.plugin.settings.cards;
+    if (cardSettings.engine !== 'sr') cardSettings.engine = 'fsrs';
+    if (cardSettings.desired_retention == null) cardSettings.desired_retention = 0.9;
+    if (cardSettings.leech_threshold == null) cardSettings.leech_threshold = 8;
     const settings = this.plugin.settings.spaced_repetition;
     const save = () => this.plugin.saveSettings();
 
     new Setting(section)
-      .setName('依赖状态')
+      .setName('闪卡调度引擎')
+      .setDesc('默认使用 MemoFlow 内置 FSRS-5 引擎，无需安装第三方 Spaced Repetition 插件；也可切回 SR 兼容模式。')
+      .addDropdown(dropdown => dropdown
+        .addOption('fsrs', 'MemoFlow 内置 FSRS（默认）')
+        .addOption('sr', 'Spaced Repetition 插件（兼容模式）')
+        .setValue(cardSettings.engine)
+        .onChange(async value => {
+          cardSettings.engine = value === 'sr' ? 'sr' : 'fsrs';
+          await save();
+          this.display();
+        }));
+
+    this._numberSetting(
+      section,
+      'FSRS 目标保留率',
+      '范围 0.70–0.97，默认 0.90（越高间隔越短、记忆越牢）。',
+      cardSettings,
+      'desired_retention',
+      { min: 0.7, max: 0.97, step: 0.01 },
+    );
+
+    this._numberSetting(
+      section,
+      'Leech 顽固错题阈值',
+      '单张卡片累计遗忘（点「重来」）达到该次数后标记为顽固错题，并提示回溯父摘录重构。',
+      cardSettings,
+      'leech_threshold',
+      { min: 2, max: 50, step: 1 },
+    );
+
+    new Setting(section)
+      .setName('导入已有 SR 卡片进度')
+      .setDesc('只读解析卡片笔记中的 <!--SR:...--> 注释并导入内置 FSRS（不会修改原有 Markdown 笔记）。')
+      .addButton(button => button
+        .setButtonText('立即导入')
+        .onClick(() => { void this.plugin.importSrProgressToFsrs?.(); }));
+
+    new Setting(section)
+      .setName('SR 插件依赖状态')
       .setDesc(this.plugin.isSpacedRepetitionReady()
-        ? '已就绪；卡片复习命令会打开 Spaced Repetition。'
-        : '未就绪；请安装并启用 Spaced Repetition 社区插件。');
+        ? '已检测到 Spaced Repetition 插件（兼容模式可用）。'
+        : '未检测到 Spaced Repetition 插件（内置 FSRS 模式下不影响使用）。');
 
     new Setting(section)
       .setName('卡片 deck 标签')
@@ -457,6 +509,22 @@ class MemoFlowSettingTab extends PluginSettingTab {
           this.display();
         }));
 
+    new Setting(section)
+      .setName('静默摘录（不弹窗）')
+      .setDesc('开启后，PDF 选区摘录、剪贴摘录与时间戳摘录会在后台直接完成，仅显示轻提示，不弹出「是否打开」确认框也不自动跳转新标签页（类似 SuperMemo Alt+X）。默认关闭。')
+      .addToggle(toggle => toggle.setValue(Boolean(settings.silent_extract)).onChange(value => {
+        settings.silent_extract = value;
+        save();
+      }));
+
+    new Setting(section)
+      .setName('自动保存 PDF 阅读页码')
+      .setDesc('在 Obsidian 原生 PDF 阅读器翻页时，后台防抖自动保存当前页码到来源笔记的 read_point（仅更新页码，不触发评阅或改动调度字段）。默认开启。')
+      .addToggle(toggle => toggle.setValue(settings.auto_save_pdf_page !== false).onChange(value => {
+        settings.auto_save_pdf_page = value;
+        save();
+      }));
+
     new Setting(section).setName('诊断').setHeading();
     new Setting(section)
       .setName('调试日志')
@@ -472,7 +540,9 @@ class MemoFlowSettingTab extends PluginSettingTab {
     const issues = [];
     const notes = [];
 
-    if (!plugin.isSpacedRepetitionReady()) {
+    if (plugin.isBuiltInFsrsEnabled?.()) {
+      notes.push('内置 FSRS 闪卡引擎已就绪（无需第三方 SR 插件）。');
+    } else if (!plugin.isSpacedRepetitionReady()) {
       issues.push('未检测到可用的 Spaced Repetition 插件；请先安装并启用。');
     } else {
       notes.push('Spaced Repetition 已就绪。');
