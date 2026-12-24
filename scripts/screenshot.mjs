@@ -33,7 +33,6 @@ const shots = [
 
 const pythonCandidates = [
   process.env.MF_PYTHON,
-  '/Users/Admin/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/bin/python3',
   'python3',
 ].filter(Boolean);
 const python = pythonCandidates.find(candidate => candidate === 'python3' || existsSync(candidate));

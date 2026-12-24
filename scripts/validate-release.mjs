@@ -14,6 +14,8 @@ const semver = /^\d+\.\d+\.\d+$/;
 for (const key of ['id', 'name', 'version', 'minAppVersion', 'description', 'author', 'helpUrl', 'isDesktopOnly']) {
   if (manifest[key] === undefined || manifest[key] === '') fail(`manifest.json is missing ${key}`);
 }
+if (manifest.id !== 'memoflow') fail('manifest.json id must be memoflow');
+if (manifest.name !== 'MemoFlow') fail('manifest.json name must be MemoFlow');
 if (!/^[a-z-]+$/.test(manifest.id)) fail('plugin id must contain lowercase letters and hyphens only');
 if (manifest.id.includes('obsidian') || manifest.id.endsWith('plugin')) fail('plugin id uses a reserved term');
 if (!semver.test(manifest.version)) fail('manifest version must use x.y.z');
@@ -53,6 +55,12 @@ for (const broadEnumeration of ['getMarkdownFiles()', 'getFiles()']) {
 const releaseWorkflow = readFileSync('.github/workflows/release.yml', 'utf8');
 if (!releaseWorkflow.includes('actions/attest@v4') || !releaseWorkflow.includes('attestations: write')) {
   fail('release workflow does not attest release assets');
+}
+for (const asset of ['dist/memoflow/main.js', 'dist/memoflow/manifest.json', 'dist/memoflow/styles.css']) {
+  if (!releaseWorkflow.includes(asset)) fail(`release workflow does not reference ${asset}`);
+}
+if (releaseWorkflow.includes('Incremental Reading Toolkit')) {
+  fail('release workflow still uses the upstream plugin title');
 }
 
 if (!process.exitCode) console.log('Release metadata and assets are valid.');
