@@ -27,6 +27,7 @@ const conceptCore = require('./data/concept.js');
 const batchOps = require('./data/batch-ops.js');
 const neuralReview = require('./data/neural-review.js');
 const durationCalibration = require('./data/duration-calibration.js');
+const fsrs = require('./fsrs/index.js');
 const { SpreadPriorityModal } = require('./views/spread-priority-modal.js');
 const { RefinePreviewModal } = require('./views/refine-modal.js');
 const { RefineHistoryModal, formatTime } = require('./views/refine-history-modal.js');
@@ -152,6 +153,16 @@ class MemoFlowPlugin extends BasePlugin {
       callback: () => this.showCalibrationReport(),
     });
     this.addCommand({
+      id: 'memoflow-import-sr-fsrs',
+      name: '导入已有 SR 卡片进度到内置 FSRS',
+      callback: () => this.importSrProgressToFsrs(),
+    });
+    this.addCommand({
+      id: 'memoflow-review-leeches',
+      name: '查看顽固错题（Leech）清单',
+      callback: () => this.openLeechReview(),
+    });
+    this.addCommand({
       id: 'memoflow-refine-extract',
       name: '原位精简当前摘录',
       callback: () => this._getRefineController().refineActive(),
@@ -199,6 +210,9 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   reviewCards() {
+    if (this.isBuiltInFsrsEnabled()) {
+      return this.openCardReview();
+    }
     if (!this.isSpacedRepetitionReady()) {
       new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
       return;
@@ -207,6 +221,14 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async reviewCardsInNote(file = this.app.workspace.getActiveFile()) {
+    if (this.isBuiltInFsrsEnabled()) {
+      if (!file) {
+        new Notice('请先打开一张卡片笔记。');
+        return;
+      }
+      await this._openReviewView('cards', [file.path]);
+      return;
+    }
     if (!this.isSpacedRepetitionReady()) {
       new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
       return;
@@ -278,6 +300,8 @@ class MemoFlowPlugin extends BasePlugin {
       { label: '按当前 Concept 概念专注学习', run: () => this.startConceptStudy() },
       { label: '分支优先级重分布（Spread Priority）', run: () => this.openSpreadPriorityDialog() },
       { label: '查看真实耗时与预算校准建议', run: () => this.showCalibrationReport() },
+      { label: '导入已有 SR 卡片进度到内置 FSRS', run: () => this.importSrProgressToFsrs() },
+      { label: '查看顽固错题（Leech）清单', run: () => this.openLeechReview() },
       { label: MENU_LABELS.advanced[1], run: () => this.mercy() },
       { label: '撤销上次过载处理（Mercy）', run: () => this.undoLastMercy() },
       { label: MENU_LABELS.advanced[2], run: () => this.postponeSubtree() },
@@ -2441,7 +2465,191 @@ class MemoFlowPlugin extends BasePlugin {
     await this._openReviewView('learn', session.paths.slice());
   }
 
+  isBuiltInFsrsEnabled() {
+    return (this.settings?.cards?.engine || 'fsrs') !== 'sr';
+  }
+
+  _fsrsConfig() {
+    const retention = Number(this.settings?.cards?.desired_retention);
+    const threshold = Number(this.settings?.cards?.leech_threshold);
+    return {
+      desiredRetention: Number.isFinite(retention) && retention >= 0.7 && retention <= 0.97 ? retention : 0.9,
+      leechThreshold: Number.isInteger(threshold) && threshold >= 2 && threshold <= 50 ? threshold : 8,
+    };
+  }
+
+  _ensureFsrsStore() {
+    if (!this.settings) this.settings = {};
+    if (!this.settings.fsrs_store || typeof this.settings.fsrs_store !== 'object') {
+      this.settings.fsrs_store = {};
+    }
+    return this.settings.fsrs_store;
+  }
+
+  _fsrsTodayIso(todayInput = new Date()) {
+    if (typeof todayInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todayInput)) return todayInput;
+    const d = todayInput instanceof Date ? todayInput : new Date(todayInput);
+    if (!Number.isNaN(d.getTime())) return dateCore.formatDate(d, 'YYYY-MM-DD');
+    return typeof this._mfUs1IsoTodayFrom === 'function'
+      ? this._mfUs1IsoTodayFrom(this._todayKey())
+      : dateCore.formatDate(new Date(), 'YYYY-MM-DD');
+  }
+
+  async getDueFsrsSubCards(file, todayInput = new Date()) {
+    if (!file) return [];
+    const content = await this.app.vault.cachedRead(file).catch(() => '');
+    const sep = this.settings?.spaced_repetition || {};
+    const subCards = fsrs.parser.parseCardNote(content, {
+      multilineCardSeparator: sep.multilineCardSeparator || '?',
+      multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
+    });
+    if (!subCards.length) return [];
+
+    const store = this._ensureFsrsStore();
+    const seeded = fsrs.srCompat.seedFsrsStoreFromNote({
+      filePath: file.path,
+      content,
+      subCards,
+      store,
+    });
+    if (seeded.imported > 0) {
+      this.settings.fsrs_store = seeded.store;
+      if (typeof this.saveSettings === 'function') {
+        Promise.resolve(this.saveSettings()).catch(() => {});
+      }
+    }
+
+    const activeStore = this.settings.fsrs_store;
+    const todayIso = this._fsrsTodayIso(todayInput);
+    const cfg = this._fsrsConfig();
+    const due = [];
+
+    for (const subCard of subCards) {
+      const cardId = `${file.path}#${subCard.key}`;
+      const state = activeStore[cardId] || fsrs.engine.createNewCardState();
+      if (!fsrs.engine.isCardDue(state, todayIso)) continue;
+      due.push({
+        cardId,
+        key: subCard.key,
+        format: subCard.format,
+        front: subCard.front,
+        back: subCard.back,
+        state,
+        isLeech: fsrs.leech.isLeechCard(state, cfg.leechThreshold),
+        previews: fsrs.engine.previewAllRatings(state, todayIso, cfg),
+      });
+    }
+    return due;
+  }
+
+  async _fsrsCardNoteIsDue(file, todayInput = new Date()) {
+    return (await this.getDueFsrsSubCards(file, todayInput)).length > 0;
+  }
+
+  async gradeFsrsSubCard(file, cardId, rating, todayInput = new Date()) {
+    if (!file || !cardId) return null;
+    const store = this._ensureFsrsStore();
+    const current = store[cardId] || fsrs.engine.createNewCardState();
+    const todayIso = this._fsrsTodayIso(todayInput);
+    const cfg = this._fsrsConfig();
+    const result = fsrs.engine.scheduleCard(current, rating, todayIso, cfg);
+    store[cardId] = result.card;
+    if (typeof this.saveSettings === 'function') {
+      await this.saveSettings();
+    }
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    return result;
+  }
+
+  async openCardSourceNote(cardFile) {
+    if (!cardFile) return null;
+    const fm = this.app.metadataCache.getFileCache(cardFile)?.frontmatter;
+    const targetName = treeCore.linkTargetName(fm?.source);
+    if (!targetName) {
+      new Notice('该卡片没有关联的父摘录或来源笔记。', 5000);
+      return null;
+    }
+    const dest = this.app.metadataCache.getFirstLinkpathDest?.(targetName, cardFile.path)
+      || (typeof this.getIRRows === 'function'
+        ? this.getIRRows().find(row => String(row.tfile?.basename || '').toLowerCase() === targetName.toLowerCase())?.tfile
+        : null);
+    if (!dest) {
+      new Notice(`找不到父笔记：${targetName}`, 5000);
+      return null;
+    }
+    const leaf = this.app.workspace.getLeaf('tab');
+    await leaf.openFile(dest);
+    return dest;
+  }
+
+  async importSrProgressToFsrs() {
+    const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
+      .filter(row => row?.fm?.type === 'card' && row?.tfile && row.fm.status !== 'done' && row.fm.status !== 'dismissed');
+    const sep = this.settings?.spaced_repetition || {};
+    let store = { ...this._ensureFsrsStore() };
+    let totalImported = 0;
+    let scannedNotes = 0;
+
+    for (const row of rows) {
+      scannedNotes += 1;
+      const content = await this.app.vault.cachedRead(row.tfile).catch(() => '');
+      if (!content) continue;
+      const subCards = fsrs.parser.parseCardNote(content, {
+        multilineCardSeparator: sep.multilineCardSeparator || '?',
+        multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
+      });
+      const res = fsrs.srCompat.seedFsrsStoreFromNote({
+        filePath: row.tfile.path,
+        content,
+        subCards,
+        store,
+      });
+      store = res.store;
+      totalImported += res.imported;
+    }
+
+    this.settings.fsrs_store = store;
+    if (typeof this.saveSettings === 'function') await this.saveSettings();
+    new Notice(`SR 进度导入完成：扫描 ${scannedNotes} 篇卡片笔记，新导入 ${totalImported} 张子卡进度（未修改原笔记）。`, 8000);
+    return { scannedNotes, totalImported };
+  }
+
+  async openLeechReview() {
+    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const cfg = this._fsrsConfig();
+    const leeches = fsrs.leech.collectLeechCards({
+      rows,
+      fsrsStore: this._ensureFsrsStore(),
+      threshold: cfg.leechThreshold,
+    });
+    if (!leeches.length) {
+      new Notice(`当前没有达到阈值（≥${cfg.leechThreshold} 次遗忘）的顽固错题（Leech）。`, 6000);
+      return [];
+    }
+    const uniquePaths = Array.from(new Set(leeches.map(entry => entry.path)));
+    new Notice(`发现 ${leeches.length} 张顽固错题（涉及 ${uniquePaths.length} 篇卡片笔记），已进入重构复习队列。`, 7000);
+    await this._openReviewView('cards', uniquePaths);
+    return leeches;
+  }
+
   async openCardReview() {
+    if (this.isBuiltInFsrsEnabled()) {
+      const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
+        .filter(row => row?.fm?.type === 'card' && row?.tfile && row.fm.status !== 'done' && row.fm.status !== 'dismissed')
+        .slice(0, 500);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const dueFlags = await Promise.all(rows.map(async row => {
+        try { return await this._fsrsCardNoteIsDue(row.tfile, today); } catch { return false; }
+      }));
+      const paths = rows.filter((_row, index) => dueFlags[index]).map(row => row.tfile.path);
+      if (!paths.length) {
+        new Notice('今天没有到期卡片。');
+        return;
+      }
+      await this._openReviewView('cards', paths);
+      return;
+    }
     if (!this.isSpacedRepetitionReady()) {
       new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
       return;

@@ -299,6 +299,22 @@ body.mf-theme-paper-ink .mf-rv-panel {
   border-color: var(--mf-rv-accent);
 }
 
+.mf-rv-leech-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--mf-rv-amber, #d97706) 55%, var(--mf-rv-line));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--mf-rv-amber, #d97706) 12%, transparent);
+  color: var(--mf-rv-ink);
+  font-family: var(--font-interface);
+  font-size: 12px;
+}
+
 .mf-rv-grade strong {
   font-size: 13px;
 }

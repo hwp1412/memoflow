@@ -1,6 +1,7 @@
 'use strict';
 
 const { ItemView, Notice, MarkdownRenderer, TFile } = require('obsidian');
+const { formatIntervalLabel, RATINGS } = require('../fsrs/fsrs-engine.js');
 
 const REVIEW_VIEW_TYPE = 'memoflow-review';
 const sleep = ms => new Promise(resolve => window.setTimeout(resolve, ms));
@@ -130,9 +131,12 @@ class MemoFlowReviewView extends ItemView {
     root.appendChild(shell);
 
     if (!this.paths.length) {
+      const useFsrs = Boolean(this.plugin?.isBuiltInFsrsEnabled?.());
       shell.appendChild(this._emptyState(
         this.mode === 'cards' ? '今天没有到期卡片' : '今天没有可学习项',
-        this.mode === 'cards' ? 'Spaced Repetition 里暂时没有到期卡片。' : '先构建今日学习队列，或回到总览。',
+        this.mode === 'cards'
+          ? (useFsrs ? '今天没有到期卡片。' : 'Spaced Repetition 里暂时没有到期卡片。')
+          : '先构建今日学习队列，或回到总览。',
       ));
       return;
     }
@@ -261,6 +265,9 @@ class MemoFlowReviewView extends ItemView {
   }
 
   async _renderCard(shell, file, fm, token) {
+    if (this.plugin?.isBuiltInFsrsEnabled?.()) {
+      return this._renderFsrsCard(shell, file, fm, token);
+    }
     const panel = el('div', { cls: 'mf-rv-panel' });
     panel.appendChild(el('div', { cls: 'mf-rv-meta' }, [
       el('span', { cls: 'mf-rv-type', text: '问答卡片' }),
@@ -327,6 +334,124 @@ class MemoFlowReviewView extends ItemView {
       await this.app.workspace.getLeaf(false).openFile(file);
     }, { subtle: true }));
     panel.appendChild(actions);
+  }
+
+  async _renderFsrsCard(shell, file, fm, token) {
+    const panel = el('div', { cls: 'mf-rv-panel' });
+    panel.appendChild(el('div', { cls: 'mf-rv-meta' }, [
+      el('span', { cls: 'mf-rv-type', text: 'FSRS 卡片' }),
+      el('span', { cls: 'mf-rv-pill', text: fm?.source ? String(fm.source).replace(/^\[\[|\]\]$/g, '').split('|')[0] : '卡片' }),
+    ]));
+    const stage = el('div', { cls: 'mf-rv-card-stage' });
+    panel.appendChild(stage);
+    shell.appendChild(panel);
+
+    const dueCards = typeof this.plugin.getDueFsrsSubCards === 'function'
+      ? await this.plugin.getDueFsrsSubCards(file)
+      : [];
+    if (token !== this.token) return;
+
+    if (!dueCards.length) {
+      stage.appendChild(el('p', { cls: 'mf-rv-note', text: '此卡片今天已复习完。' }));
+      const actions = el('div', { cls: 'mf-rv-actions' });
+      actions.appendChild(this._actionButton('下一项', async () => {
+        await this.plugin.consumeSessionItem?.(file.path, { background: true });
+        this.index += 1;
+        await this.render();
+      }, { primary: true }));
+      actions.appendChild(this._actionButton('打开原笔记', async () => {
+        this.busy = false;
+        await this.app.workspace.getLeaf(false).openFile(file);
+      }, { subtle: true }));
+      panel.appendChild(actions);
+      return;
+    }
+
+    const card = dueCards[0];
+    if (card.isLeech) {
+      const banner = el('div', { cls: 'mf-rv-leech-banner' }, [
+        el('span', { text: `⚠️ 顽固错题（已遗忘 ${card.state.lapses} 次）— 建议回到父摘录重新精简或拆卡` }),
+      ]);
+      const backBtn = el('button', {
+        cls: 'mf-rv-btn',
+        text: '回溯父摘录重构',
+        attrs: { type: 'button' },
+      });
+      backBtn.addEventListener('click', () => {
+        void this.plugin.openCardSourceNote?.(file);
+      });
+      banner.appendChild(backBtn);
+      stage.appendChild(banner);
+    }
+
+    stage.appendChild(el('div', {
+      cls: 'mf-rv-card-kicker',
+      text: dueCards.length > 1 ? `先回忆，再显示答案 · 本笔记剩余 ${dueCards.length} 张` : '先回忆，再显示答案',
+    }));
+    const front = el('div', { cls: 'mf-rv-card-face' });
+    const back = el('div', { cls: 'mf-rv-card-face is-answer' });
+    back.hidden = true;
+    stage.append(front, back);
+    await this._renderCardFace(front, card.front);
+    if (token !== this.token) return;
+
+    const actions = el('div', { cls: 'mf-rv-actions' });
+    const reveal = this._actionButton('显示答案', async () => {
+      reveal.remove();
+      await this._renderCardFace(back, card.back);
+      back.hidden = false;
+      this.answerShown = true;
+      stage.appendChild(this._fsrsGradeRow(file, card));
+      this.busy = false;
+    }, { primary: true });
+    actions.appendChild(reveal);
+    actions.appendChild(this._actionButton('跳过', async () => {
+      this.index += 1;
+      await this.render();
+    }, { subtle: true }));
+    actions.appendChild(this._actionButton('打开原笔记', async () => {
+      this.busy = false;
+      await this.app.workspace.getLeaf(false).openFile(file);
+    }, { subtle: true }));
+    panel.appendChild(actions);
+  }
+
+  _fsrsGradeRow(file, card) {
+    const labels = [
+      ['重来', RATINGS.AGAIN],
+      ['较难', RATINGS.HARD],
+      ['记得', RATINGS.GOOD],
+      ['简单', RATINGS.EASY],
+    ];
+    const row = el('div', { cls: 'mf-rv-grade' });
+    for (const [label, rating] of labels) {
+      const preview = card.previews?.[rating];
+      const hint = preview ? formatIntervalLabel(preview.intervalDays) : '';
+      const button = el('button', { attrs: { type: 'button' } }, [
+        el('strong', { text: label }),
+        el('span', { text: hint }),
+      ]);
+      button.addEventListener('click', async () => {
+        if (this.busy) return;
+        this.busy = true;
+        button.disabled = true;
+        const result = await this.plugin.gradeFsrsSubCard(file, card.cardId, rating);
+        if (result?.isLeech) {
+          new Notice('检测到顽固错题（Leech）：建议点「回溯父摘录重构」精简或拆卡。', 7000);
+        }
+        const remaining = await this.plugin.getDueFsrsSubCards(file);
+        if (remaining.length > 0) {
+          this.busy = false;
+          await this.render();
+          return;
+        }
+        await this.plugin.consumeSessionItem?.(file.path, { background: true });
+        this.index += 1;
+        await this.render();
+      });
+      row.appendChild(button);
+    }
+    return row;
   }
 
   _gradeRow(file, card) {
