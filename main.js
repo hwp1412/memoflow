@@ -4513,7 +4513,10 @@ class IncrementalReadingPlugin extends Plugin {
 
     let preview;
     try {
-      preview = buildMercyPreview({ topics, today, windowDays: chosenWindow, budgetPerDay: this.settings.queueBudgetMinutes || 30, config: this.settings.queueConfig || undefined });
+      const budgetMinutes = (this.settings.queueConfig && this.settings.queueConfig.dailyBudgetMinutes)
+        || this.settings.queueBudgetMinutes
+        || 30;
+      preview = buildMercyPreview({ topics, today, windowDays: chosenWindow, budgetPerDay: budgetMinutes, config: this.settings.queueConfig || undefined });
     } catch (error) {
       notifyUser(`Mercy 预览失败：${error.message || error.code || '未知错误'}`, 9000);
       return null;

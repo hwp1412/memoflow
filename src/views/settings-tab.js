@@ -58,7 +58,7 @@ class MemoFlowSettingTab extends PluginSettingTab {
     const section = root.createDiv({ cls: 'ir-settings-section' });
     new Setting(section)
       .setName(`MemoFlow ${this.plugin.manifest.version}`)
-      .setDesc('个人自用版 · 作者：三斤的多多 / DeepSeek。基于 Incremental Reading Toolkit 1.1.8（MIT）构建，保留上游阅读引擎。')
+      .setDesc('作者：三斤的多多 / DeepSeek。基于 Incremental Reading Toolkit 1.1.8（MIT）构建，采用 MF-US-1 统一增量阅读调度。')
       .setHeading();
     new Setting(section)
       .setName('使用指南')
@@ -162,38 +162,49 @@ class MemoFlowSettingTab extends PluginSettingTab {
   _scheduling(root) {
     const section = root.createDiv({ cls: 'ir-settings-section' });
     new Setting(section).setName('阅读排程').setHeading();
-    const settings = this.plugin.settings.scheduling;
     const save = () => this.plugin.saveSettings();
+    const currentBudget = (() => {
+      const candidate = Number(
+        this.plugin.settings?.queueConfig?.dailyBudgetMinutes
+        ?? this.plugin.settings?.queueBudgetMinutes
+        ?? 30
+      );
+      return Number.isInteger(candidate) && candidate >= 1 && candidate <= 1440 ? candidate : 30;
+    })();
+    const applyBudget = value => {
+      this.plugin.settings.queueConfig = { dailyBudgetMinutes: value };
+      this.plugin.settings.queueBudgetMinutes = value;
+      save();
+    };
 
     new Setting(section)
-      .setName('进度感知 A-Factor')
-      .setDesc('根据剩余页数或视频时长调整间隔。书籍、PDF、视频建议开启。')
-      .addToggle(toggle => toggle.setValue(settings.progress_aware).onChange(value => {
-        settings.progress_aware = value;
-        save();
-      }));
+      .setName('每日学习时间预算（分钟）')
+      .setDesc('MF-US-1 每日队列与 Mercy 过载分配共用此预算（1–1440 分钟，默认 30；默认来源 10 分钟、摘录 5 分钟，单条笔记可用 estimated_minutes 覆盖）。')
+      .addText(text => {
+        text.inputEl.type = 'number';
+        text.inputEl.step = '1';
+        text.inputEl.min = '1';
+        text.inputEl.max = '1440';
+        text.setValue(String(currentBudget)).onChange(value => {
+          const trimmed = String(value ?? '').trim();
+          const number = Number(trimmed);
+          const valid = trimmed !== '' && Number.isInteger(number) && number >= 1 && number <= 1440;
+          text.inputEl.toggleClass('is-invalid', !valid);
+          if (!valid) return;
+          applyBudget(number);
+        });
+      })
+      .addExtraButton(button => button
+        .setIcon('rotate-ccw')
+        .setTooltip('重置每日预算为 30 分钟')
+        .onClick(async () => {
+          applyBudget(30);
+          this.display();
+        }));
 
     new Setting(section)
-      .setName('停滞保护')
-      .setDesc('当页码、时间戳或 Markdown 阅读点没有前进时，不再扩大间隔。')
-      .addToggle(toggle => toggle.setValue(settings.stall_guard).onChange(value => {
-        settings.stall_guard = value;
-        save();
-      }));
-
-    this._numberSetting(section, 'A-Factor 最小值', '最小的间隔增长倍率；略高于 1 可以让材料保持较高出现频率。', settings, 'a_factor_min', { min: 1.01, max: 10, step: 0.01 });
-    this._numberSetting(section, 'A-Factor 最大值', '接近读完的材料允许的最大间隔增长倍率。', settings, 'a_factor_max', { min: 1.01, max: 10, step: 0.01 });
-
-    new Setting(section).setName('复习节奏调整').setHeading();
-    this._numberSetting(section, '保持倍率', '选择“保持”时应用的倍率；设为 1 表示维持当前 A-Factor。', settings, 'quality_hold', { min: 0.1, max: 3, step: 0.01 });
-    this._numberSetting(section, '提前复习倍率', '选择“提前”时应用的倍率；小于 1 会缩短后续增长。', settings, 'quality_speed_up', { min: 0.1, max: 3, step: 0.01 });
-    this._numberSetting(section, '推后复习倍率', '选择“推后”时应用的倍率；大于 1 会拉长后续增长。', settings, 'quality_slow_down', { min: 0.1, max: 3, step: 0.01 });
-
-    new Setting(section).setName('初始间隔模型').setHeading();
-    this._numberSetting(section, '基础 A-Factor', '考虑来源长度之前使用的起始倍率。', settings, 'initial_af_base', { min: 1.01, max: 10, step: 0.01 });
-    this._numberSetting(section, '长度敏感度', '来源越长，初始 A-Factor 越小的程度。', settings, 'initial_af_slope', { min: 0, max: 3, step: 0.01 });
-    this._numberSetting(section, '长度基准', '视为“中性来源大小”的页数或媒体分钟数。', settings, 'initial_af_units_divisor', { min: 1, max: 10000, step: 1 });
-    this._numberSetting(section, '摘录加成', '创建摘录后，对父来源 A-Factor 应用的倍率。', settings, 'extract_bump', { min: 0.1, max: 3, step: 0.01 });
+      .setName('MF-US-1 固定算法参数')
+      .setDesc('首次间隔：P1=1天 / P50=3天 / P80=7天 / P100=21天（摘录系数 0.75）；初始 A-Factor：来源 1.5 / 摘录 1.8。旧版上游排程参数已停用，不再影响 MF-US-1 排期。');
 
     new Setting(section).setName('过载与 Mercy').setHeading();
     const misc = this.plugin.settings.misc;
