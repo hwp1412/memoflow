@@ -5,7 +5,7 @@
 ## 0. 通用准备
 
 - [ ] Obsidian 版本 ≥ 1.12.7（桌面与移动端都看一遍）。
-- [ ] 使用 `MemoFlow-Test/` 测试 Vault，不碰真实 `supermemo` 库。
+- [ ] 使用隔离的测试 Vault（如 `MemoFlow-Test/`），不碰任何日常/真实 Vault。
 - [ ] 测试 Vault 中 **只启用 MemoFlow**，不要同时启用 `incremental-reading-toolkit`。
 - [ ] 插件目录：`<vault>/.obsidian/plugins/memoflow/{main.js,manifest.json,styles.css}`。
 - [ ] 如果是移动端，先把整个 `MemoFlow-Test/` 文件夹同步/拷贝到设备可访问位置（iCloud Drive、Files、Android 本地存储等），再用 Obsidian「打开文件夹作为 Vault」。
@@ -75,7 +75,7 @@
 - [ ] 从摘录制作基础问答/Cloze 卡片，SR 评分后出现 `<!--SR:...-->`。
 - [ ] 阅读条优先级 chip 可设 P1–P100 或提升 5/15/30，frontmatter/队列更新。
 - [ ] 总览「过载处理」选 Mercy 窗口后，逾期数下降/归零。
-- [ ] 真实 `supermemo` 库与 HWP 知识仓库全程没有打开/修改。
+- [ ] 日常/真实 Vault 全程没有打开或修改。
 
 ## 3.8 队列优先级 / 子集复习 / 自动过载
 
