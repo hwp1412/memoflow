@@ -66,7 +66,7 @@ test('locator normalizes all 5 formats, preserves frontmatter compatibility, and
 
 test('SourceAdapterRegistry orders adapters by priority and supports pluggable custom formats', () => {
   const registry = createDefaultSourceRegistry();
-  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'epub', 'md']);
+  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'epub', 'media', 'html', 'md']);
 
   const pdfFile = { path: 'Books/A.pdf', extension: 'pdf' };
   const mdFile = { path: 'Sources/Note.md', extension: 'md' };
@@ -92,7 +92,7 @@ test('SourceAdapterRegistry orders adapters by priority and supports pluggable c
     matchesFile: f => f?.extension === 'mp3',
     resolveTargetFile: fm => (fm?.audio_path === audioFile.path ? audioFile : null),
   });
-  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'epub', 'audio', 'md']);
+  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'epub', 'audio', 'media', 'html', 'md']);
   assert.equal(registry.resolveForFrontmatter({ audio_path: 'Audio/E.mp3' }, ctx).kind, 'audio');
   assert.equal(registry.resolveForFile(audioFile, ctx).kind, 'audio');
   assert.equal(registry.unregister('audio'), true);

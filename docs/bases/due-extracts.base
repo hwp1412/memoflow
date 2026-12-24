@@ -1,0 +1,56 @@
+filters:
+  and:
+    - type == "extract"
+    - status == "active"
+    - or:
+        - and:
+            - mf_ideal_due <= today()
+            - or:
+                - "!mf_not_before"
+                - mf_not_before <= today()
+        - and:
+            - "!mf_ideal_due"
+            - next_review <= today()
+
+properties:
+  priority:
+    displayName: 优先级
+  source:
+    displayName: 根来源
+  parent:
+    displayName: 直接父级
+  mf_ideal_due:
+    displayName: 理想到期
+  mf_not_before:
+    displayName: 行政延期至
+  mf_interval_days:
+    displayName: 间隔(天)
+  a_factor:
+    displayName: A-Factor
+  review_count:
+    displayName: 评阅次数
+  last_reviewed:
+    displayName: 上次评阅
+
+views:
+  - type: table
+    name: 到期摘录
+    order:
+      - file.name
+      - priority
+      - source
+      - parent
+      - mf_ideal_due
+      - mf_not_before
+      - mf_interval_days
+      - a_factor
+      - review_count
+      - last_reviewed
+    sort:
+      - property: priority
+        direction: ASC
+      - property: mf_ideal_due
+        direction: ASC
+    groupBy:
+      property: source
+      direction: ASC

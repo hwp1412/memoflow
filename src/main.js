@@ -44,6 +44,7 @@ const cardCore = require('./data/card.js');
 const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
 const { resolveMobilePdfTarget } = require('./platform/pdf.js');
+const { attachObsidianInterop } = require('./integration/obsidian-interop-wiring.js');
 
 const READER_TYPES = new Set(['source', 'extract', 'card']);
 
@@ -63,6 +64,7 @@ class MemoFlowPlugin extends BasePlugin {
     this.registerView(VIEW_TYPE, leaf => new MemoFlowDashboardView(leaf, this));
     this.registerView(REVIEW_VIEW_TYPE, leaf => new MemoFlowReviewView(leaf, this));
     this.registerView(EPUB_VIEW_TYPE, leaf => new MemoFlowEpubView(leaf, this));
+    this._obsidianInterop = attachObsidianInterop(this);
     this.addRibbonIcon('layout-dashboard', 'MemoFlow：学习面板', () => this.openMemoFlow());
     this.addCommand({
       id: 'open-memoflow',
@@ -133,6 +135,11 @@ class MemoFlowPlugin extends BasePlugin {
       id: 'memoflow-open-epub',
       name: '打开当前来源的 EPUB 阅读器',
       callback: () => this.openEpub(),
+    });
+    this.addCommand({
+      id: 'memoflow-open-source-note-shell',
+      name: '打开当前来源的 Markdown 笔记壳',
+      callback: () => this.openActiveSourceNoteShell?.(),
     });
     this.addCommand({
       id: 'memoflow-neural-review',
@@ -398,6 +405,7 @@ class MemoFlowPlugin extends BasePlugin {
         layer.remove?.();
       }
     }
+    this._obsidianInterop?.dispose?.();
     if (typeof super.onunload === 'function') await super.onunload();
   }
 
@@ -545,7 +553,8 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   _fileByPath(path) {
-    return path ? this.app.vault.getAbstractFileByPath(path) : null;
+    const clean = sourceLocator.normalizeVaultPath(path);
+    return clean ? this.app.vault.getAbstractFileByPath(clean) : null;
   }
 
   _nextSessionTarget(currentPath) {
