@@ -465,6 +465,14 @@ class MemoFlowSettingTab extends PluginSettingTab {
         save();
       }));
 
+    new Setting(section)
+      .setName('自动保存 PDF 阅读页码')
+      .setDesc('在 Obsidian 原生 PDF 阅读器翻页时，后台防抖自动保存当前页码到来源笔记的 read_point（仅更新页码，不触发评阅或改动调度字段）。默认开启。')
+      .addToggle(toggle => toggle.setValue(settings.auto_save_pdf_page !== false).onChange(value => {
+        settings.auto_save_pdf_page = value;
+        save();
+      }));
+
     new Setting(section).setName('诊断').setHeading();
     new Setting(section)
       .setName('调试日志')

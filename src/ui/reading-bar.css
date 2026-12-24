@@ -456,3 +456,48 @@ body.mf-theme-paper-ink .mf-reading-bar {
   background: color-mix(in srgb, var(--mf-pdf-hl-color, #ffd166) 44%, transparent);
   outline: 1px solid var(--mf-pdf-hl-color, #ffd166);
 }
+
+.mf-pdf-btn.is-active {
+  border-color: var(--interactive-accent, #0969da);
+  background: color-mix(in srgb, var(--interactive-accent, #0969da) 16%, var(--background-primary, #ffffff));
+  color: var(--interactive-accent, #0969da);
+}
+
+.mf-pdf-crop-mode .page,
+.mf-pdf-crop-mode .textLayer {
+  cursor: crosshair !important;
+  user-select: none !important;
+}
+
+.mf-pdf-crop-marquee {
+  position: absolute;
+  pointer-events: none;
+  z-index: 6;
+  border: 2px dashed var(--interactive-accent, #0969da);
+  background: color-mix(in srgb, var(--interactive-accent, #0969da) 16%, transparent);
+  border-radius: 3px;
+}
+
+.mf-pdf-toc-textarea {
+  width: 100%;
+  min-height: 220px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.mf-pdf-toc-status {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mf-pdf-toc-status.is-error {
+  color: var(--text-error, #d1242f);
+}

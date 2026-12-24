@@ -7,6 +7,8 @@ const treeCore = require('../tree-core.js');
 const extractCore = require('./data/extract.js');
 const pdfPage = require('./data/pdf-page.js');
 const pdfHighlight = require('./data/pdf-highlight.js');
+const pdfRegion = require('./data/pdf-region.js');
+const pdfToc = require('./data/pdf-toc.js');
 const { VIEW_TYPE, MemoFlowDashboardView } = require('./views/dashboard-view.js');
 const { REVIEW_VIEW_TYPE, MemoFlowReviewView } = require('./views/review-view.js');
 const { MemoFlowSettingTab } = require('./views/settings-tab.js');
@@ -15,6 +17,7 @@ const { MemoFlowPriorityModal } = require('./views/priority-modal.js');
 const { MemoFlowOverloadModal } = require('./views/overload-modal.js');
 const { MemoFlowUserGuideModal } = require('./views/user-guide-modal.js');
 const { ExtractOpenModal } = require('./views/extract-open-modal.js');
+const { PdfTocSplitModal } = require('./views/pdf-toc-modal.js');
 const { RefinePreviewModal } = require('./views/refine-modal.js');
 const { RefineHistoryModal, formatTime } = require('./views/refine-history-modal.js');
 const { RefineRestoreModal } = require('./views/refine-restore-modal.js');
@@ -36,6 +39,9 @@ class MemoFlowPlugin extends BasePlugin {
     await super.onload();
     this._pdfHighlightObservers = new Map();
     this._pdfHighlightTimers = new Map();
+    this._pdfPageSaveTimers = new Map();
+    this._pdfEventBusCleanups = new Map();
+    this._activePdfCropCleanup = null;
     this.applyUiTheme();
     this.addSettingTab(new MemoFlowSettingTab(this.app, this));
 
@@ -86,6 +92,16 @@ class MemoFlowPlugin extends BasePlugin {
       id: 'memoflow-pdf-selection-extract',
       name: '从 PDF 选区生成摘录并高亮',
       callback: () => this.extractPdfSelection(),
+    });
+    this.addCommand({
+      id: 'memoflow-pdf-region-extract',
+      name: '从 PDF 框选区域截图摘录',
+      callback: () => this.startPdfRegionExtract(),
+    });
+    this.addCommand({
+      id: 'memoflow-split-pdf-toc',
+      name: '从 PDF 目录自动拆章',
+      callback: () => this.splitPdfByToc(),
     });
     this.addCommand({
       id: 'memoflow-refine-extract',
@@ -213,6 +229,7 @@ class MemoFlowPlugin extends BasePlugin {
       { label: MENU_LABELS.advanced[2], run: () => this.postponeSubtree() },
       { label: MENU_LABELS.advanced[3], run: () => this.splitArticle() },
       { label: MENU_LABELS.advanced[4], run: () => this.splitBook() },
+      { label: '从 PDF 目录自动拆章', run: () => this.splitPdfByToc() },
       { label: MENU_LABELS.advanced[5], run: async () => { await this.createCategory(); this._refreshTreeViews(); } },
       { label: MENU_LABELS.advanced[6], run: async () => { await this.reparentActive(); this._refreshTreeViews(); } },
       { label: MENU_LABELS.advanced[7], run: () => this.seedInlineCards() },
@@ -236,6 +253,21 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async onunload() {
+    this._cancelPdfRegionCrop?.();
+    if (this._pdfPageSaveTimers) {
+      for (const timer of this._pdfPageSaveTimers.values()) {
+        if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+          window.clearTimeout(timer);
+        }
+      }
+      this._pdfPageSaveTimers.clear();
+    }
+    if (this._pdfEventBusCleanups) {
+      for (const cleanup of this._pdfEventBusCleanups.values()) {
+        try { cleanup?.(); } catch { /* ignore cleanup error */ }
+      }
+      this._pdfEventBusCleanups.clear();
+    }
     if (this._pdfHighlightTimers) {
       for (const timer of this._pdfHighlightTimers.values()) {
         if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
@@ -542,6 +574,12 @@ class MemoFlowPlugin extends BasePlugin {
         case 'pdf-selection-extract':
           await this.extractPdfSelection(file);
           return;
+        case 'pdf-region-extract':
+          await this.startPdfRegionExtract(file);
+          return;
+        case 'split-pdf-toc':
+          await this.splitPdfByToc(file);
+          return;
         case 'priority':
           await this.openPriorityDialog(file);
           return;
@@ -616,7 +654,7 @@ class MemoFlowPlugin extends BasePlugin {
       }
     } catch (error) {
       console.error('[MemoFlow] reading action failed', action, error);
-      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'create-card': '制卡', 'quick-cloze': '一键挖空', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
+      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'pdf-region-extract': '框选截图摘录', 'split-pdf-toc': '目录拆章', 'create-card': '制卡', 'quick-cloze': '一键挖空', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
     } finally {
       this._syncReadingSurface();
     }
@@ -688,7 +726,9 @@ class MemoFlowPlugin extends BasePlugin {
       }
       if (this.app.workspace.getActiveFile()?.extension === 'pdf') {
         add('选区摘录并高亮', 'pdf-selection-extract');
+        add('框选区域截图摘录', 'pdf-region-extract');
         add('剪贴摘录（平板兜底）', 'clipboard-extract');
+        add('从 PDF 目录自动拆章', 'split-pdf-toc');
       } else {
         add('原地一键挖空制卡', 'quick-cloze');
         add('从当前摘录制卡', 'create-card');
@@ -929,6 +969,7 @@ class MemoFlowPlugin extends BasePlugin {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = `mf-pdf-btn${primary ? ' is-primary' : ''}`;
+      if (button.dataset) button.dataset.mfAction = action;
       button.textContent = label;
       if (title) button.title = title;
       button.disabled = disabled;
@@ -948,6 +989,9 @@ class MemoFlowPlugin extends BasePlugin {
     addButton('选区摘录', 'pdf-selection-extract', {
       preserveSelection: true,
       title: '选中 PDF 文字后点此一键摘录并高亮；未选中时自动回退为剪贴摘录',
+    });
+    addButton('框选截图', 'pdf-region-extract', {
+      title: '进入框选模式，在 PDF 页面拖动截取图表/公式并高亮回原文',
     });
     addButton('制卡', 'create-card', {
       disabled: true,
@@ -1063,6 +1107,7 @@ class MemoFlowPlugin extends BasePlugin {
           });
         }
         this._attachPdfHighlightObserver(view, pdfFile, source.tfile);
+        this._attachPdfPageAutoSave(view, pdfFile, source.tfile);
       }
 
       if (this._pdfHighlightObservers) {
@@ -1070,6 +1115,14 @@ class MemoFlowPlugin extends BasePlugin {
           if (!activePaths.has(pdfPath)) {
             observer?.disconnect?.();
             this._pdfHighlightObservers.delete(pdfPath);
+          }
+        }
+      }
+      if (this._pdfEventBusCleanups) {
+        for (const [pdfPath, cleanup] of this._pdfEventBusCleanups.entries()) {
+          if (!activePaths.has(pdfPath)) {
+            try { cleanup?.(); } catch { /* ignore cleanup error */ }
+            this._pdfEventBusCleanups.delete(pdfPath);
           }
         }
       }
@@ -1102,6 +1155,422 @@ class MemoFlowPlugin extends BasePlugin {
       return created;
     }
     return this.clipboardExtract(resolvedSource);
+  }
+
+  _cancelPdfRegionCrop() {
+    const cleanup = this._activePdfCropCleanup;
+    this._activePdfCropCleanup = null;
+    if (typeof cleanup === 'function') {
+      try { cleanup(); } catch { /* ignore cleanup error */ }
+    }
+  }
+
+  async startPdfRegionExtract(sourceFile = null, pdfView = null) {
+    const view = pdfView || this._findPdfViewForSource(sourceFile);
+    if (this._activePdfCropCleanup && (!view || this._activePdfCropView === view)) {
+      this._cancelPdfRegionCrop();
+      new Notice('已退出框选截图模式。', 3000);
+      return false;
+    }
+    this._cancelPdfRegionCrop();
+
+    const contentEl = view?.contentEl;
+    if (!view || !contentEl) {
+      new Notice('请先打开对应的 PDF 页面再使用框选截图。', 6000);
+      return false;
+    }
+    const resolvedSource = sourceFile || (view?.file ? this._findSourceForPdf(view.file)?.tfile : null);
+    if (!resolvedSource) {
+      new Notice('当前 PDF 尚未关联 MemoFlow 来源笔记。', 6000);
+      return false;
+    }
+
+    const doc = contentEl.ownerDocument || globalThis.document;
+    const cropBtn = contentEl.querySelector?.('.mf-pdf-btn[data-mf-action="pdf-region-extract"]') || null;
+    contentEl.classList?.add?.('mf-pdf-crop-mode');
+    cropBtn?.classList?.add?.('is-active');
+    this._activePdfCropView = view;
+
+    let dragging = null;
+    let marquee = null;
+
+    const removeMarquee = () => {
+      marquee?.remove?.();
+      marquee = null;
+    };
+
+    const onKeyDown = event => {
+      if (event?.key === 'Escape') {
+        event.preventDefault?.();
+        this._cancelPdfRegionCrop();
+        new Notice('已退出框选截图模式。', 3000);
+      }
+    };
+
+    const onPointerDown = event => {
+      if (event?.button !== undefined && event.button !== 0) return;
+      const target = event?.target;
+      if (target?.closest?.('.mf-pdf-bar') || target?.closest?.('.pdf-toolbar')) return;
+      const pageEl = target?.closest?.('.page[data-page-number]');
+      if (!pageEl) return;
+      const pageNum = Number(pageEl.dataset?.pageNumber || pageEl.getAttribute?.('data-page-number'));
+      if (!(pageNum > 0)) return;
+      const pageBox = pageEl.getBoundingClientRect?.();
+      if (!pageBox || !(pageBox.width > 0) || !(pageBox.height > 0)) return;
+
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      removeMarquee();
+      dragging = {
+        pageEl,
+        pageNum,
+        pageBox,
+        start: { x: event.clientX, y: event.clientY },
+      };
+      if (doc && typeof doc.createElement === 'function') {
+        marquee = doc.createElement('div');
+        marquee.className = 'mf-pdf-crop-marquee';
+        pageEl.appendChild(marquee);
+      }
+    };
+
+    const onPointerMove = event => {
+      if (!dragging || !marquee) return;
+      const norm = pdfRegion.normalizeDragBox(
+        dragging.start,
+        { x: event.clientX, y: event.clientY },
+        dragging.pageBox,
+        { minPx: 2, minNorm: 0.001 },
+      );
+      if (!norm) {
+        marquee.style.display = 'none';
+        return;
+      }
+      marquee.style.display = 'block';
+      marquee.style.left = `${norm.x * 100}%`;
+      marquee.style.top = `${norm.y * 100}%`;
+      marquee.style.width = `${norm.w * 100}%`;
+      marquee.style.height = `${norm.h * 100}%`;
+    };
+
+    const onPointerUp = event => {
+      if (!dragging) return;
+      const activeDrag = dragging;
+      dragging = null;
+      const normRect = pdfRegion.normalizeDragBox(
+        activeDrag.start,
+        { x: event.clientX, y: event.clientY },
+        activeDrag.pageBox,
+      );
+      this._cancelPdfRegionCrop();
+      if (!normRect) {
+        new Notice('框选区域过小，已取消。', 3500);
+        return;
+      }
+      void this._completePdfRegionExtract({
+        view,
+        sourceFile: resolvedSource,
+        pageEl: activeDrag.pageEl,
+        pageNum: activeDrag.pageNum,
+        normRect,
+      });
+    };
+
+    contentEl.addEventListener?.('pointerdown', onPointerDown, true);
+    doc?.addEventListener?.('pointermove', onPointerMove, true);
+    doc?.addEventListener?.('pointerup', onPointerUp, true);
+    doc?.addEventListener?.('keydown', onKeyDown, true);
+
+    this._activePdfCropCleanup = () => {
+      removeMarquee();
+      dragging = null;
+      this._activePdfCropView = null;
+      contentEl.classList?.remove?.('mf-pdf-crop-mode');
+      cropBtn?.classList?.remove?.('is-active');
+      contentEl.removeEventListener?.('pointerdown', onPointerDown, true);
+      doc?.removeEventListener?.('pointermove', onPointerMove, true);
+      doc?.removeEventListener?.('pointerup', onPointerUp, true);
+      doc?.removeEventListener?.('keydown', onKeyDown, true);
+    };
+
+    new Notice('已进入框选截图模式：在 PDF 页面拖动截取区域，按 Esc 取消。', 5000);
+    return true;
+  }
+
+  async _completePdfRegionExtract({ view, sourceFile, pageEl, pageNum, normRect } = {}) {
+    if (!sourceFile || !pageEl || !normRect) return null;
+    const bytes = await pdfRegion.cropPageCanvasToPngBytes(pageEl, normRect);
+    if (!bytes || !bytes.byteLength) {
+      new Notice('无法截取当前 PDF 页面画布（页面可能尚未渲染完成），请稍后重试。', 6000);
+      return null;
+    }
+
+    const baseFolder = typeof this.attachmentsFolder === 'function'
+      ? this.attachmentsFolder()
+      : (this.settings?.paths?.attachments || 'Sources/Incremental Reading/Attachments');
+    const dir = `${baseFolder}/${pdfRegion.sanitizeFolderSegment(sourceFile.basename)}`;
+    await this._ensureVaultFolder(dir);
+
+    const baseName = pdfRegion.buildRegionAttachmentName(pageNum);
+    const stem = baseName.replace(/\.png$/i, '');
+    let imgPath = `${dir}/${baseName}`;
+    let suffix = 1;
+    while (this._fileByPath(imgPath)) {
+      imgPath = `${dir}/${stem}-${++suffix}.png`;
+    }
+    const data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    await this.app.vault.createBinary(imgPath, data);
+
+    const created = await this.createTimestampExtract({
+      sourceFile,
+      text: `![[${imgPath}]]`,
+      page: pageNum,
+      pdfRects: pdfHighlight.serializeRects([normRect]),
+      fromSelection: false,
+      open: false,
+    });
+    if (created) {
+      this._syncPdfHeaderActions();
+      this._promptOpenExtract(created);
+    }
+    return created;
+  }
+
+  _isAutoSavePdfPageEnabled() {
+    return this.settings?.misc?.auto_save_pdf_page !== false;
+  }
+
+  _attachPdfPageAutoSave(view, pdfFile, sourceFile) {
+    if (!pdfFile || !sourceFile) return;
+    if (!this._pdfEventBusCleanups) this._pdfEventBusCleanups = new Map();
+    const key = pdfFile.path;
+    if (!this._pdfEventBusCleanups.has(key)) {
+      const eventBus = pdfPage.getPdfEventBus(view);
+      if (eventBus && typeof eventBus.on === 'function') {
+        const handler = evt => {
+          const nextPage = Number(evt?.pageNumber) || pdfPage.currentPageNumber(view);
+          this._schedulePdfReadPointSave(sourceFile, nextPage);
+        };
+        eventBus.on('pagechanging', handler);
+        this._pdfEventBusCleanups.set(key, () => {
+          if (typeof eventBus.off === 'function') eventBus.off('pagechanging', handler);
+        });
+      }
+    }
+    const current = pdfPage.currentPageNumber(view);
+    if (current) this._schedulePdfReadPointSave(sourceFile, current);
+  }
+
+  _schedulePdfReadPointSave(sourceFile, page, delayMs = 1200) {
+    if (!this._isAutoSavePdfPageEnabled() || !sourceFile) return;
+    const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
+    if (!fm || fm.type !== 'source') return;
+    if (!pdfPage.shouldPersistReadPoint({
+      currentPage: page,
+      storedReadPoint: fm.read_point,
+      pageStart: fm.page_start,
+      pageEnd: fm.page_end,
+      totalPages: fm.total_pages,
+    })) {
+      return;
+    }
+    if (!this._pdfPageSaveTimers) this._pdfPageSaveTimers = new Map();
+    const key = sourceFile.path;
+    if (this._pdfPageSaveTimers.has(key)) {
+      if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+        window.clearTimeout(this._pdfPageSaveTimers.get(key));
+      }
+      this._pdfPageSaveTimers.delete(key);
+    }
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+      void this._persistPdfReadPoint(sourceFile, page);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      this._pdfPageSaveTimers.delete(key);
+      void this._persistPdfReadPoint(sourceFile, page);
+    }, delayMs);
+    this._pdfPageSaveTimers.set(key, timer);
+  }
+
+  async _persistPdfReadPoint(sourceFile, page) {
+    if (!this._isAutoSavePdfPageEnabled() || !sourceFile) return false;
+    const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
+    if (!fm || fm.type !== 'source') return false;
+    const targetPage = Number(page);
+    if (!pdfPage.shouldPersistReadPoint({
+      currentPage: targetPage,
+      storedReadPoint: fm.read_point,
+      pageStart: fm.page_start,
+      pageEnd: fm.page_end,
+      totalPages: fm.total_pages,
+    })) {
+      return false;
+    }
+    try {
+      await this.app.fileManager.processFrontMatter(sourceFile, fmw => {
+        fmw.read_point = targetPage;
+      });
+      fm.read_point = targetPage;
+      return true;
+    } catch (error) {
+      console.error('[MemoFlow] could not auto-save PDF read_point', error);
+      return false;
+    }
+  }
+
+  async splitPdfByToc(sourceFileOverride = null) {
+    let sourceFile = sourceFileOverride;
+    if (!sourceFile) {
+      const active = this.app.workspace.getActiveFile();
+      if (active?.extension === 'pdf') {
+        sourceFile = this._findSourceForPdf(active)?.tfile || null;
+      } else if (active?.extension === 'md') {
+        sourceFile = active;
+      }
+    } else if (sourceFile.extension === 'pdf') {
+      sourceFile = this._findSourceForPdf(sourceFile)?.tfile || null;
+    }
+    if (!sourceFile) {
+      new Notice('请先打开 PDF 来源笔记或对应的 PDF 文件。', 6000);
+      return null;
+    }
+    const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
+    if (!fm || fm.type !== 'source') {
+      new Notice('只能对来源笔记执行目录拆章。', 6000);
+      return null;
+    }
+    if (fm.status === 'container') {
+      new Notice('当前来源已经是容器（已拆章）。', 6000);
+      return null;
+    }
+    const unified = typeof this._mfUs1EffectiveMode === 'function' && this._mfUs1EffectiveMode() === 'unified';
+    if (unified && (typeof fm.mf_id !== 'string' || !fm.mf_id)) {
+      new Notice('Unified：该来源尚未迁移（缺少 mf_id），请先执行迁移。', 9000);
+      return null;
+    }
+
+    const view = this._findPdfViewForSource(sourceFile);
+    const pdfDoc = pdfPage.getPdfDocument(view);
+    if (!view || !pdfDoc) {
+      new Notice('请先在 Obsidian 中打开对应的 PDF 文件，再执行「从 PDF 目录自动拆章」。', 7000);
+      return null;
+    }
+
+    const { chapters, tocText } = await pdfToc.extractPdfOutline(pdfDoc);
+    if (!chapters.length) {
+      new Notice('此 PDF 没有可识别的内置目录（Outline），请使用「按章节拆分书籍」手动输入页码范围。', 7000);
+      return null;
+    }
+
+    const totalPages = Number(fm.total_pages) || Number(pdfDoc.numPages) || null;
+    new PdfTocSplitModal(this.app, {
+      sourceTitle: sourceFile.basename,
+      totalPages,
+      initialTocText: tocText,
+      onConfirm: confirmed => this._executePdfTocSplit(sourceFile, fm, confirmed, totalPages),
+    }).open();
+    return { chapters, tocText, totalPages };
+  }
+
+  async _executePdfTocSplit(sourceFile, fm, chapters, totalPages) {
+    if (!sourceFile || !fm || !Array.isArray(chapters) || !chapters.length) {
+      return { created: 0, failed: 0, skipped: 0, failures: [] };
+    }
+    const unified = typeof this._mfUs1EffectiveMode === 'function' && this._mfUs1EffectiveMode() === 'unified';
+    const parentTitle = sourceFile.basename;
+    const priority = Math.min(100, Math.max(1, Number(fm.priority) || 50));
+    const baseInterval = Math.max(1, Math.ceil(priority * 0.15));
+    const sourceType = fm.source_type || 'pdf';
+    const pdfPath = fm.pdf_path || fm.sioyek_path || null;
+    const pdfVaultPath = fm.pdf_vault_path || null;
+    const dateAdded = fm.date_added || this._todayKey();
+    const fmt = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
+    const folder = this.sourcesFolder();
+    await this._ensureVaultFolder(folder);
+
+    let created = 0;
+    const skipped = [];
+    const failures = [];
+    const createdLinks = [];
+
+    for (let i = 0; i < chapters.length; i++) {
+      const ch = chapters[i];
+      const num = String(i + 1).padStart(2, '0');
+      const safeTitle = pdfToc.sanitizeChapterFilename(ch.title) || `Chapter ${i + 1}`;
+      const name = pdfToc.sanitizeChapterFilename(`${parentTitle} - Ch${num} ${safeTitle}`) || `${parentTitle} - Ch${num}`;
+      const chapterPath = `${folder}/${name}.md`;
+      const requestId = `split-book:${sourceFile.path}:${i + 1}:${ch.title}`;
+
+      const existing = this._fileByPath(chapterPath);
+      if (existing) {
+        const existingFm = this.app.metadataCache.getFileCache(existing)?.frontmatter;
+        let looksLikeCreated = false;
+        if (existingFm && typeof existingFm.mf_id === 'string' && existingFm.mf_id && existingFm.type === 'source') {
+          const parentLink = String(existingFm.parent || '').trim();
+          if (parentLink === `[[${parentTitle}]]` || parentLink === JSON.stringify(`[[${parentTitle}]]`)) {
+            const existingText = await this.app.vault.read(existing);
+            looksLikeCreated = existingText.includes(`<!-- mf-split:${requestId} -->`);
+          }
+        }
+        if (!unified || looksLikeCreated) {
+          skipped.push(name);
+          createdLinks.push(`- [[${name}]] (p.${ch.start}–${ch.end})`);
+          continue;
+        }
+        failures.push(`${ch.title}:E_IDENTITY_CONFLICT`);
+        continue;
+      }
+
+      const nextDate = new Date();
+      nextDate.setHours(0, 0, 0, 0);
+      nextDate.setDate(nextDate.getDate() + baseInterval + i);
+      const content = pdfToc.buildChapterNoteContent({
+        parentTitle,
+        chapter: ch,
+        index: i,
+        totalPages,
+        priority,
+        interval: baseInterval + i,
+        nextReview: dateCore.formatDate(nextDate, fmt),
+        dateAdded,
+        sourceType,
+        pdfPath,
+        pdfVaultPath,
+        aFactor: 1.5,
+      });
+
+      const outcome = await this._mfUs1CreateSplitNote({
+        path: chapterPath,
+        content: `${content}\n<!-- mf-split:${requestId} -->\n`,
+        kind: 'source',
+        priority,
+        parentFile: sourceFile,
+        requestId,
+      });
+      if (outcome.status === 'applied' || outcome.status === 'duplicate' || outcome.status === 'created') {
+        created += 1;
+        createdLinks.push(`- [[${name}]] (p.${ch.start}–${ch.end})`);
+      } else {
+        failures.push(`${ch.title}:${outcome.status}${outcome.reason ? `/${outcome.reason}` : ''}`);
+      }
+    }
+
+    if (failures.length) {
+      new Notice(`目录拆章部分失败 ${created}/${chapters.length}：${failures.slice(0, 3).join('；')}。未修改父来源状态，可重试。`, 12000);
+      return { created, failed: failures.length, skipped: skipped.length, failures };
+    }
+
+    if (createdLinks.length && typeof this.app.vault.process === 'function') {
+      await this.app.vault.process(sourceFile, cur => {
+        if (cur.includes('## Chapters')) return cur;
+        return `${String(cur).trimEnd()}\n\n## Chapters\n\n${createdLinks.join('\n')}\n`;
+      });
+    }
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    const skipMsg = skipped.length ? `（跳过已存在 ${skipped.length} 章）` : '';
+    new Notice(`已按 PDF 目录拆出 ${created} 个章节${skipMsg}。`, 8000);
+    return { created, failed: 0, skipped: skipped.length, failures: [] };
   }
 
 
