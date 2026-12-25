@@ -14,6 +14,7 @@ const {
   syncCardNotesBatch,
 } = require('./properties-sync.js');
 const { createExternalEditGuard } = require('./external-edit-guard.js');
+const fsrs = require('../fsrs/index.js');
 const { registerMemoFlowBasesView } = require('../views/bases-view.js');
 
 function attachObsidianInterop(plugin, { obsidianModule = null, onExternalEditDiagnostic = null } = {}) {
@@ -69,13 +70,49 @@ function attachObsidianInterop(plugin, { obsidianModule = null, onExternalEditDi
   plugin.syncCardNoteProjection = async (file, { cardStates = null, todayIso = null, dryRun = false } = {}) => {
     if (!file) return { ok: false, written: false, code: 'E_FILE_REQUIRED' };
     const fm = plugin.app.metadataCache?.getFileCache?.(file)?.frontmatter || {};
-    const states = Array.isArray(cardStates)
-      ? cardStates
-      : collectCardStatesForNote({
-        fsrsStore: plugin.settings?.fsrs_store || {},
-        noteMfId: fm.mf_id || null,
-        notePath: file.path,
-      });
+    let states;
+    if (Array.isArray(cardStates)) {
+      states = cardStates;
+    } else {
+      // MF-QA-03: only aggregate the sub-cards that are STILL present in the
+      // note body. Removed sub-cards may leave stale fsrs_store entries behind;
+      // they must not keep the six card projections alive.
+      let liveSubCardIds = null;
+      if (typeof plugin.app.vault?.cachedRead === 'function') {
+        try {
+          const content = String(await plugin.app.vault.cachedRead(file) ?? '');
+          const sep = plugin.settings?.spaced_repetition || {};
+          const parsed = fsrs.parser.parseCardNoteWithDiagnostics(content, {
+            singleLineCardSeparator: sep.singleLineCardSeparator || '::',
+            singleLineReversedCardSeparator: sep.singleLineReversedCardSeparator || ':::',
+            multilineCardSeparator: sep.multilineCardSeparator || '?',
+            multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
+            frontmatter: fm,
+          });
+          liveSubCardIds = [...new Set((parsed.cards || []).map(card => card.subCardId).filter(Boolean))];
+        } catch (error) {
+          console.warn('[MemoFlow] could not parse card sub-cards for projection', error);
+          liveSubCardIds = null;
+        }
+      }
+      if (Array.isArray(liveSubCardIds)) {
+        states = liveSubCardIds.length
+          ? collectCardStatesForNote({
+            fsrsStore: plugin.settings?.fsrs_store || {},
+            noteMfId: fm.mf_id || null,
+            notePath: file.path,
+            subCardIds: liveSubCardIds,
+          })
+          : [];
+      } else {
+        // No vault reader available (isolated unit harness): keep the legacy scan.
+        states = collectCardStatesForNote({
+          fsrsStore: plugin.settings?.fsrs_store || {},
+          noteMfId: fm.mf_id || null,
+          notePath: file.path,
+        });
+      }
+    }
     const schedulerId = 'builtin-fsrs';
     const rawThreshold = plugin.settings?.cards?.leech_threshold ?? plugin.settings?.cards?.leechThreshold;
     const leechThreshold = Number(rawThreshold) || 8;

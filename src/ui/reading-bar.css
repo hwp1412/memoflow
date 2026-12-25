@@ -514,3 +514,6 @@ body.mf-theme-paper-ink .mf-reading-bar {
     padding: 8px 10px;
   }
 }
+
+.mf-rb-priority.is-invalid { color: var(--text-warning); border-color: var(--text-warning); }
+.mf-rb-warning { color: var(--text-warning); font-size: 11px; white-space: nowrap; }

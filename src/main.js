@@ -46,6 +46,10 @@ class MemoFlowPlugin extends BasePlugin {
     this._pdfEventBusCleanups = new Map();
     this._activePdfCropCleanup = null;
     this._activeTopicSession = null;
+    this._cardProjectionTimers = new Map();
+    this._cardProjectionLoadTimer = null;
+    this._priorityDiagnostics = new Map();
+    this._priorityDiagnosticLog = new Map();
     this.identityIndex = new EntityIdentityIndex();
     this._identityBridge = createIdentityIndexBridge({ app: this.app, plugin: this, index: this.identityIndex });
     this.applyUiTheme();
@@ -133,6 +137,7 @@ class MemoFlowPlugin extends BasePlugin {
       this.registerEvent(this.app.metadataCache.on('changed', file => {
         this._identityBridge?.onMetadataChanged(file);
         this._schedulePdfHighlightSync();
+        this._notePriorityDiagnostic(file);
       }));
     }
     if (typeof this.app.vault?.on === 'function') {
@@ -144,10 +149,19 @@ class MemoFlowPlugin extends BasePlugin {
         this._identityBridge?.onRename(file, oldPath);
         this._schedulePdfHighlightSync();
       }));
+      // MF-QA-03: card body edits change the live sub-card set; recompute the six
+      // card projections after a debounce (the unchanged guard stops write loops).
+      this.registerEvent(this.app.vault.on('modify', file => {
+        if (!file || file.extension !== 'md') return;
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        if (fm?.type !== 'card') return;
+        this._scheduleCardNoteProjection(file);
+      }));
     }
     this.app.workspace.onLayoutReady(() => {
       this._identityBridge?.syncFromRows();
       this._syncReadingSurface();
+      this._scheduleAllCardNoteProjection();
     });
   }
 
@@ -211,6 +225,89 @@ class MemoFlowPlugin extends BasePlugin {
     Promise.resolve(this.syncCardNoteProjection(file)).catch(error => {
       console.warn('[MemoFlow] async card note projection sync failed', error);
     });
+  }
+
+  _runCardNoteProjection(file) {
+    if (!file || typeof this.syncCardNoteProjection !== 'function') return Promise.resolve();
+    return Promise.resolve(this.syncCardNoteProjection(file)).catch(error => {
+      console.warn('[MemoFlow] card note projection sync failed', error);
+    });
+  }
+
+  // Debounced per-file card projection trigger (MF-QA-03). The sync itself is a
+  // no-op when the projection is unchanged, so the follow-up modify event cannot
+  // loop forever.
+  _scheduleCardNoteProjection(file, delay = 500) {
+    if (!file?.path) return;
+    if (!this._cardProjectionTimers) this._cardProjectionTimers = new Map();
+    const existing = this._cardProjectionTimers.get(file.path);
+    if (existing && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(existing);
+    }
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+      void this._runCardNoteProjection(file);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      this._cardProjectionTimers.delete(file.path);
+      void this._runCardNoteProjection(file);
+    }, delay);
+    this._cardProjectionTimers.set(file.path, timer);
+  }
+
+  // Recompute all card note projections once after plugin load (MF-QA-03).
+  _scheduleAllCardNoteProjection(delay = 800) {
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
+    if (this._cardProjectionLoadTimer) window.clearTimeout(this._cardProjectionLoadTimer);
+    this._cardProjectionLoadTimer = window.setTimeout(async () => {
+      this._cardProjectionLoadTimer = null;
+      if (typeof this.syncCardNoteProjection !== 'function') return;
+      const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
+        .filter(row => row?.tfile && row?.fm?.type === 'card');
+      for (const row of rows) {
+        try { await this.syncCardNoteProjection(row.tfile); } catch (error) {
+          console.warn('[MemoFlow] card note projection sync failed', error);
+        }
+      }
+    }, delay);
+  }
+
+  _recordPriorityDiagnostic(file, diagnostic) {
+    if (!this._priorityDiagnostics) this._priorityDiagnostics = new Map();
+    if (!this._priorityDiagnosticLog) this._priorityDiagnosticLog = new Map();
+    const record = { ...diagnostic, path: file.path, filePath: file.path };
+    this._priorityDiagnostics.set(file.path, record);
+    const signature = `${diagnostic.code}|${String(diagnostic.value)}`;
+    if (this._priorityDiagnosticLog.get(file.path) !== signature) {
+      this._priorityDiagnosticLog.set(file.path, signature);
+      console.warn('[MemoFlow] invalid priority diagnostic', record);
+    }
+    return record;
+  }
+
+  _clearPriorityDiagnostic(path) {
+    if (!path) return;
+    this._priorityDiagnostics?.delete?.(path);
+    this._priorityDiagnosticLog?.delete?.(path);
+  }
+
+  // MF-QA-07: report an invalid priority (read-only) so the reading bar and the
+  // console can show a non-blocking warning. The stored value is never rewritten.
+  _notePriorityDiagnostic(file) {
+    try {
+      if (!file || file.extension !== 'md') return;
+      const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      if (!fm || (fm.type !== 'source' && fm.type !== 'extract')) return;
+      const diagnostic = priorityCore.diagnosePriority(fm.priority);
+      if (diagnostic.valid) { this._clearPriorityDiagnostic(file.path); return; }
+      this._recordPriorityDiagnostic(file, diagnostic);
+      this._syncReadingSurface();
+    } catch (error) { /* diagnostics must never break a metadata event */ }
+  }
+
+  getPriorityDiagnostics(filePath = null) {
+    const values = Array.from(this._priorityDiagnostics?.values?.() || []);
+    return filePath == null ? values : values.filter(entry => entry.path === filePath);
   }
 
   getCardSchedulerRegistry() {
@@ -349,6 +446,14 @@ class MemoFlowPlugin extends BasePlugin {
 
   async onunload() {
     this._cancelPdfRegionCrop?.();
+    for (const timer of this._cardProjectionTimers?.values?.() || []) {
+      if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(timer);
+    }
+    this._cardProjectionTimers?.clear?.();
+    if (this._cardProjectionLoadTimer && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(this._cardProjectionLoadTimer);
+      this._cardProjectionLoadTimer = null;
+    }
     if (this._pdfPageSaveTimers) {
       for (const timer of this._pdfPageSaveTimers.values()) {
         if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
@@ -922,11 +1027,24 @@ class MemoFlowPlugin extends BasePlugin {
     main.append(dot, label, sep, type, hint);
 
     if (fm.type !== 'card') {
+      const priorityDiagnostic = priorityCore.diagnosePriority(fm.priority);
       const priority = document.createElement('button');
       priority.type = 'button';
       priority.className = 'mf-rb-priority';
-      priority.textContent = `P${priorityCore.normalizePriority(fm.priority)}`;
-      priority.title = '设置优先级';
+      priority.textContent = priorityDiagnostic.valid ? `P${priorityDiagnostic.normalized}` : 'P?';
+      priority.title = priorityDiagnostic.valid ? '设置优先级' : priorityDiagnostic.message;
+      if (!priorityDiagnostic.valid) {
+        // MF-QA-07: non-blocking diagnostic; never rewrite the stored value here.
+        priority.classList.add('is-invalid');
+        this._recordPriorityDiagnostic(file, priorityDiagnostic);
+        const warning = document.createElement('span');
+        warning.className = 'mf-rb-warning';
+        warning.textContent = `priority 无效：${String(fm.priority)}（已保留原值）`;
+        warning.title = priorityDiagnostic.message;
+        main.appendChild(warning);
+      } else {
+        this._clearPriorityDiagnostic(file.path);
+      }
       priority.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -979,7 +1097,7 @@ class MemoFlowPlugin extends BasePlugin {
         button.title = title;
       };
       cardDisabled('制卡', '问答卡片不适用；请在摘录/来源中制卡');
-      cardDisabled('完成', `问答卡片由 ${cardSchedulerLabel} 评分`);
+      cardDisabled('完成', '问答卡片由内置 FSRS 评分');
     } else {
       addButton('评阅并下一项', 'grade', 'is-primary');
       if (fm.type === 'extract') addButton('标记完成', 'mark-done');
