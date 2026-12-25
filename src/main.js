@@ -29,6 +29,7 @@ const { MigrationWizardModal } = require('./views/migration-wizard-modal.js');
 const { ConfirmActionModal } = require('./views/confirm-modal.js');
 const priorityCore = require('./data/priority.js');
 const quickAdmit = require('./data/quick-admit.js');
+const markdownTemplates = require('./data/markdown-templates.js');
 const cardCore = require('./data/card.js');
 const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
@@ -762,6 +763,35 @@ class MemoFlowPlugin extends BasePlugin {
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
     new Notice(`已加入学习队列：${file.basename}`);
     return file;
+  }
+
+  _templateTimeString() {
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  }
+
+  // Step 3.3: read the user's configured Source/Extract/Card template and merge
+  // it with the system-generated base content. Required properties and mf_id
+  // always come from the base; only non-colliding custom properties/body from
+  // the template are added.
+  async _applyMarkdownTemplate(kind, baseContent, variables = {}) {
+    if (!markdownTemplates.TEMPLATE_KINDS.includes(kind)) return baseContent;
+    const configured = markdownTemplates.templatePathFromSettings(this.settings, kind);
+    if (!configured) return baseContent;
+    const path = configured.replace(/\\/g, '/').replace(/^\/+/, '');
+    const file = this._fileByPath(path) || this.app.vault.getAbstractFileByPath?.(path);
+    if (!file || file.extension !== 'md') {
+      new Notice(`模板文件不存在：${configured}。已使用默认格式。`, 6000);
+      return baseContent;
+    }
+    try {
+      const template = await this.app.vault.cachedRead(file);
+      return markdownTemplates.mergeTemplateContent(template, baseContent, { variables });
+    } catch (error) {
+      console.warn('[MemoFlow] could not read Markdown template', error);
+      new Notice(`读取模板失败：${configured}。已使用默认格式。`, 6000);
+      return baseContent;
+    }
   }
 
   // A restored sidebar leaf can outlive a plugin reload and be materialised as
@@ -2866,7 +2896,7 @@ class MemoFlowPlugin extends BasePlugin {
     const nextDate = new Date();
     nextDate.setHours(0, 0, 0, 0);
     nextDate.setDate(nextDate.getDate() + interval);
-    const content = extractCore.buildExtractContent({
+    let content = extractCore.buildExtractContent({
       sourceTitle: root.file.basename,
       parentTitle,
       body,
@@ -2878,6 +2908,19 @@ class MemoFlowPlugin extends BasePlugin {
       pdfSelection: resolvedSelection,
       pdfRects: pdfRects || null,
       citation,
+    });
+    content = await this._applyMarkdownTemplate('extract', content, {
+      title: name,
+      filename: name,
+      date: this._todayKey(),
+      time: this._templateTimeString ? this._templateTimeString() : '',
+      type: 'extract',
+      content: extractCore.cleanExtractBody(body),
+      source: root.file.basename,
+      parent: parentTitle || '',
+      page: resolvedPage || '',
+      priority,
+      interval,
     });
 
     // MF-US-1 creation gateway: the creation parent is the DIRECT active

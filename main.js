@@ -386,6 +386,11 @@ const DEFAULT_SETTINGS = {
     types: {},
     readPoints: {},
   },
+  templates: {
+    'source': '',
+    'extract': '',
+    'card': '',
+  },
 };
 
 function normalizedExtractHighlightColor(value) {
@@ -2136,9 +2141,26 @@ class IncrementalReadingPlugin extends Plugin {
     const body = this._spacedRepetitionBody(format, question, answer);
     const hasAnchor = /<!--\s*mf-cid:[a-z0-9][a-z0-9_=-]{7,63}\s*-->/i.test(body);
     const anchoredBody = hasAnchor ? body : `${body.trimEnd()}\n<!--mf-cid:${anchorId}-->\n`;
+    let cardContent = fm.join('\n') + anchoredBody;
+    if (typeof this._applyMarkdownTemplate === 'function') {
+      cardContent = await this._applyMarkdownTemplate('card', cardContent, {
+        title: name,
+        filename: name,
+        date: todayDateString(this.settings),
+        time: this._templateTimeString ? this._templateTimeString() : '',
+        type: 'card',
+        content: anchoredBody,
+        question,
+        answer,
+        'source': parentFile.basename,
+      });
+    }
+    if (!/<!--\s*mf-cid:[^>]+-->/i.test(cardContent)) {
+      cardContent = `${cardContent.trimEnd()}\n<!--mf-cid:${anchorId}-->\n`;
+    }
     const file = await this.app.vault.create(
       `${folder}/${name}.md`,
-      fm.join('\n') + anchoredBody
+      cardContent
     );
     return { file, name, mfId, anchorId };
   }
@@ -5561,7 +5583,19 @@ ${body}
     if (this.app.vault.getAbstractFileByPath(path)) {
       notifyUser(`Already exists: ${path}`); return;
     }
-    const sourceContent = fmLines.join('\n') + body;
+    let sourceContent = fmLines.join('\n') + body;
+    if (typeof this._applyMarkdownTemplate === 'function') {
+      sourceContent = await this._applyMarkdownTemplate('source', sourceContent, {
+        title,
+        filename: safeTitle,
+        date: today,
+        time: this._templateTimeString ? this._templateTimeString() : '',
+        type: 'source',
+        source_type: sourceType,
+        priority: pNum,
+        content: body,
+      });
+    }
     const mfCreation = await this._mfUs1CreateTopicFromHost({
       requestId: `source:${path}`,
       kind: 'source',

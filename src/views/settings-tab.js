@@ -55,6 +55,7 @@ class MemoFlowSettingTab extends PluginSettingTab {
     this._inlineCards(containerEl);
     this._spacedRepetition(containerEl);
     this._paths(containerEl);
+    this._templates(containerEl);
     this._misc(containerEl);
   }
 
@@ -415,6 +416,29 @@ class MemoFlowSettingTab extends PluginSettingTab {
             settings[key] = PATH_DEFAULTS[key];
             await save();
             this.display();
+          }));
+    }
+  }
+
+  _templates(root) {
+    const section = root.createDiv({ cls: 'ir-settings-section' });
+    new Setting(section).setName('Markdown 模板').setHeading();
+    const settings = this.plugin.settings.templates || (this.plugin.settings.templates = { source: '', extract: '', card: '' });
+    const save = () => this.plugin.saveSettings();
+    const entries = [
+      ['source', 'Source 模板', '新建来源时使用的模板文件（Vault 相对路径，留空使用内置格式）。'],
+      ['extract', 'Extract 模板', '新建摘录时使用的模板文件（Vault 相对路径，留空使用内置格式）。'],
+      ['card', 'Card 模板', '新建卡片时使用的模板文件（Vault 相对路径，留空使用内置格式）。'],
+    ];
+    for (const [key, name, description] of entries) {
+      new Setting(section).setName(name)
+        .setDesc(`${description} 可用变量：{{title}} {{date}} {{time}} {{content}} {{source}} {{page}} {{question}} {{answer}}。`)
+        .addText(text => text
+          .setPlaceholder('Templates/' + key + '.md')
+          .setValue(settings[key] || '')
+          .onChange(value => {
+            settings[key] = value.trim();
+            save();
           }));
     }
   }
