@@ -480,9 +480,17 @@ class MemoFlowPlugin extends BasePlugin {
       new Notice('当前文件不是 Incremental Reading 来源笔记。');
       return;
     }
+    const rawPdfPath = fm.pdf_path || fm.pdf_vault_path || '';
+    if (!rawPdfPath) {
+      new Notice('此来源的 frontmatter 未配置 pdf_path。请在来源笔记的 Properties 中添加 pdf_path。', 7000);
+      return;
+    }
     const pdf = this._pdfFileForSource(fm);
     if (!pdf) {
-      new Notice('Obsidian 原生 PDF 阅读器需要 Vault 内 PDF；请设置 pdf_vault_path。');
+      // MF-QA-06: name the actual missing path instead of telling the user to
+      // configure a different (wrong) field.
+      const missingPath = sourceLocator.cleanVaultPath(rawPdfPath) || String(rawPdfPath);
+      new Notice(`找不到 PDF 文件：${missingPath}。请检查来源的 pdf_path 是否正确，或把文件移回该路径。`, 8000);
       return;
     }
     const page = Math.max(1, Number(fm.read_point) || 1);
@@ -490,7 +498,7 @@ class MemoFlowPlugin extends BasePlugin {
       await this.app.workspace.openLinkText(`${pdf.path}#page=${page}`, file.path, false);
     } catch (error) {
       console.error('[MemoFlow] could not open native PDF', error);
-      new Notice(`打开 PDF 失败：${error.message || '未知错误'}。确认 PDF 仍在 Vault 内，或检查 pdf_vault_path。`, 7000);
+      new Notice(`打开 PDF 失败：${error.message || '未知错误'}。请检查 pdf_path：${pdf.path} 是否仍在 Vault 内。`, 7000);
     }
   }
 
@@ -699,6 +707,20 @@ class MemoFlowPlugin extends BasePlugin {
           }
           const graded = await this._gradeTopic(file, fm, this._todayKey());
           if (!graded) return;
+          // MF-QA-05: finish the reading in one atomic flow — grade → consume the
+          // session path (saveSettings) → refresh queue/session surfaces → then
+          // decide what to show based on the updated session length.
+          if (this.settings?.session && typeof this.consumeSessionItem === 'function') {
+            await this.consumeSessionItem(file.path);
+          }
+          if (typeof this._markCollectionViewsStale === 'function') this._markCollectionViewsStale();
+          if (typeof this._flushDeferredCollectionRenders === 'function') this._flushDeferredCollectionRenders();
+          await this._syncReadingSurface?.();
+          const remaining = Array.isArray(this.settings?.session?.paths) ? this.settings.session.paths.length : null;
+          if (remaining === 0) {
+            new Notice('今日队列已清空。');
+            return;
+          }
           await this._openNextSessionTarget(next);
           return;
         }

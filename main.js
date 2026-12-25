@@ -4013,6 +4013,26 @@ class IncrementalReadingPlugin extends Plugin {
       notifyUser(built.message);
       return { status: 'failed', message: built.message, reason: built.code };
     }
+    // MF-QA-08: inbox/pending topics are not active scheduling topics, but the
+    // priority weight is a plain editable property (same as Bases editing).
+    // Update ONLY priority: do not advance the review cycle or bump mf_revision.
+    const status = String(target.fm.status || '').toLowerCase();
+    if (status === 'inbox' || status === 'pending') {
+      const nextPriority = built.value.priority;
+      await this.app.fileManager.processFrontMatter(file, fmw => { fmw.priority = nextPriority; });
+      const result = {
+        status: 'applied',
+        reason: null,
+        message: `优先级 → P${nextPriority}（仅更新权重，复习周期不变）`,
+        writesPerformed: true,
+        confirmed: true,
+        outcome: null,
+      };
+      if (!quiet) this._mfUs1ShowActionResult(result);
+      if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+      await this._syncReadingSurface?.();
+      return result;
+    }
     const descriptor = this._mfUs1EventDescriptor(
       built.type, file, target.fm, this._mfUs1IsoToday(), built.payload
     );
@@ -4499,8 +4519,8 @@ class IncrementalReadingPlugin extends Plugin {
       created++;
     }
     notifyUser(created
-      ? `Exported ${created} inline card${created === 1 ? '' : 's'} to Spaced Repetition`
-      : 'All inline cards are already exported');
+      ? `已创建 ${created} 张内联卡片。`
+      : '所有内联卡片都已创建过。');
   }
 
   // ---- Done / Dismiss / Postpone / Schedule ------------------------------
@@ -5161,8 +5181,7 @@ ${body}
       question: questionText,
       answer: answerText,
     });
-    const kind = cardFormat === 'reverse' ? 'Bidirectional card' : (cardFormat === 'cloze' ? 'Cloze card' : 'Card');
-    notifyUser(`${kind} created for Spaced Repetition: ${created.name}`);
+    notifyUser(`卡片已创建：${created.name}`);
   }
 
   // Build a basic image-based flashcard (image is the question, user supplies
@@ -5208,7 +5227,7 @@ ${body}
       question: questionText,
       answer: answerText,
     });
-    notifyUser(`Image card created for Spaced Repetition: ${created.name}`);
+    notifyUser(`图片卡片已创建：${created.name}`);
   }
 
   // "Name this image" flashcard: image is the only thing on the front,
@@ -5393,7 +5412,7 @@ ${body}
       written++;
     }
 
-    notifyUser(`Occlusion: ${written} Spaced Repetition card(s) from ${result.rects.length} rect(s)`);
+    notifyUser(`已创建 ${written} 张遮挡卡片（来自 ${result.rects.length} 个区域）。`);
   }
 
   // ---- New source / Import clipping --------------------------------------
