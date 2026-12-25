@@ -62,11 +62,9 @@ function nonNegInt(value) {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
 }
 
-function normalizeSchedulerId(raw) {
-  const s = String(raw || '').trim().toLowerCase();
-  if (s === 'sr' || s === 'spaced-repetition') return 'spaced-repetition';
-  if (s === 'fsrs' || s === 'builtin-fsrs') return 'builtin-fsrs';
-  return VALID_SCHEDULERS.has(s) ? s : 'builtin-fsrs';
+function normalizeSchedulerId() {
+  // V1 single-engine: old spaced-repetition ids are normalized to built-in FSRS.
+  return 'builtin-fsrs';
 }
 
 // Collect sub-card states belonging to a card note from fsrs_store.

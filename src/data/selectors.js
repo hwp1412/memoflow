@@ -1,7 +1,7 @@
 'use strict';
 
 const dateCore = require('../../date-core.js');
-const treeCore = require('../../tree-core.js');
+const hierarchy = require('./hierarchy.js');
 const text = require('./text.js');
 const { isValidDateString } = require('../scheduling/dates.js');
 
@@ -17,11 +17,7 @@ function parseIsoLocalDate(iso) {
   return date;
 }
 
-function cardSchedulerTitle(settings) {
-  const engine = settings && settings.cards && settings.cards.engine;
-  if (engine === 'sr' || engine === 'spaced-repetition') {
-    return '卡片复习由 Spaced Repetition 兼容模式管理';
-  }
+function cardSchedulerTitle() {
   return '卡片复习由内置 FSRS 调度管理';
 }
 
@@ -180,7 +176,7 @@ function dueMeta(fm, today, settings) {
 }
 
 function sourceTitleFor(fm) {
-  return treeCore.linkTargetName((fm && fm.source) || (fm && fm.parent)) || '';
+  return hierarchy.linkTargetName((fm && fm.source) || (fm && fm.parent)) || '';
 }
 
 function queueItem(row, today, settings) {
@@ -384,7 +380,7 @@ function buildSources(rows, settings) {
   for (const row of rows || []) {
     const fm = row && row.fm;
     if (!fm || fm.type !== 'extract') continue;
-    const source = treeCore.linkTargetName(fm.source || fm.parent);
+    const source = hierarchy.linkTargetName(fm.source || fm.parent);
     if (!source) continue;
     const key = source.toLowerCase();
     extractCount.set(key, (extractCount.get(key) || 0) + 1);

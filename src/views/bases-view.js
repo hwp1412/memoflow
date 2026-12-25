@@ -211,7 +211,7 @@ function buildBasesStudyRow({
   if (type === 'card') {
     const schedulerId = typeof effectiveFm.mf_scheduler === 'string'
       ? effectiveFm.mf_scheduler
-      : (plugin?.settings?.cards?.engine === 'sr' ? 'spaced-repetition' : 'builtin-fsrs');
+      : 'builtin-fsrs';
     const fsrsSummary = summarizeFsrsForNote({
       fm: effectiveFm,
       path,

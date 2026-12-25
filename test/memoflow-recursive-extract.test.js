@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const treeCore = require('../tree-core.js');
+const hierarchy = require('../src/data/hierarchy.js');
 const dateCore = require('../date-core.js');
 const {
   createPlugin,
@@ -84,10 +84,10 @@ test('P1 safety: cross-source boost from the original source does not touch move
   plugin.irFilesCache = null;
   plugin.irRowsCache = null;
   app.activeFile = e1;
-  await plugin.reparent(e1.path, 'Source-B');
+  await app.fileManager.processFrontMatter(e1, fm => { fm.parent = '[[Source-B]]'; });
   plugin.irFilesCache = null;
   plugin.irRowsCache = null;
-  const index = treeCore.buildTreeIndex(rows(plugin));
+  const index = hierarchy.buildTreeIndex(rows(plugin));
   assert.equal(index.childrenOf.get('source-b').some(page => page.basename === 'Moved-E1'), true);
   assert.equal(app.vault.readFm(e1).parent, '[[Source-B]]');
   assert.equal(app.vault.readFm(e1).source, '[[Source-A]]');
@@ -117,7 +117,7 @@ test('deleting a parent leaves the child in the tree as a root', async (t) => {
   app.vault.entries.delete(e1.path);
   plugin.irFilesCache = null;
   plugin.irRowsCache = null;
-  const index = treeCore.buildTreeIndex(rows(plugin));
+  const index = hierarchy.buildTreeIndex(rows(plugin));
   assert.equal(index.roots.some(page => page.basename === 'Delete-E2'), true);
   assert.equal(app.vault.getAbstractFileByPath(e2.path)?.path, e2.path);
   assert.equal(app.vault.readFm(e2).parent, '[[Delete-E1]]');
@@ -135,7 +135,7 @@ test('P1 safety: cross-source postpone from the original source does not touch m
   plugin.irFilesCache = null;
   plugin.irRowsCache = null;
   app.activeFile = e1;
-  await plugin.reparent(e1.path, 'Postpone-B');
+  await app.fileManager.processFrontMatter(e1, fm => { fm.parent = '[[Postpone-B]]'; });
   plugin.irFilesCache = null;
   plugin.irRowsCache = null;
   const e1WritesBefore = app.fileManager.writes.filter(write => write.file.path === e1.path).length;

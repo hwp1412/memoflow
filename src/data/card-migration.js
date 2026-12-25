@@ -19,7 +19,7 @@
 //     so a failed migration leaves ZERO half-written state.
 //   * Rollback skips any file or card state modified after migration (conflict protection).
 
-const treeCore = require('../../tree-core.js');
+const hierarchy = require('./hierarchy.js');
 const { mergeFrontmatter, parseFrontmatter, assertAddOnly } = require('../scheduling/migration-frontmatter.js');
 const { sha256Hex, hashObject } = require('../scheduling/migration-hash.js');
 const {
@@ -84,7 +84,7 @@ function buildParentLookup(topicSnapshots = [], topicPlan = null) {
 
 function resolveParentIds(frontmatter, parentLookup) {
   if (!frontmatter || typeof frontmatter !== 'object') return { parentId: null, rootId: null, ambiguous: false };
-  const target = treeCore.linkTargetName(frontmatter.parent) || treeCore.linkTargetName(frontmatter.source);
+  const target = hierarchy.linkTargetName(frontmatter.parent) || hierarchy.linkTargetName(frontmatter.source);
   if (!target) return { parentId: null, rootId: null, ambiguous: false };
   const matches = parentLookup.get(target.toLowerCase()) || [];
   if (matches.length > 1) return { parentId: null, rootId: null, ambiguous: true };

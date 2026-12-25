@@ -18,7 +18,6 @@ const {
   createIdentityIndexBridge,
 } = require('../src/data/identity-index.js');
 const cardParser = require('../src/fsrs/card-parser.js');
-const srCompat = require('../src/fsrs/sr-compat.js');
 const cardData = require('../src/data/card.js');
 const {
   parseFrontmatter,
@@ -494,57 +493,6 @@ test('ARCH-01: card-parser supports all 7+ card syntaxes and emits structured di
   assert.equal(dupAnchor.cards.length, 2);
   assert.notEqual(dupAnchor.cards[0].subCardId, dupAnchor.cards[1].subCardId);
   assert.ok(dupAnchor.diagnostics.some(d => d.code === 'DUPLICATE_SUBCARD_ID'));
-});
-
-// ===========================================================================
-// 5. sr-compat & card.js: stable cardUid + legacy `${filePath}#${key}` compat
-// ===========================================================================
-
-test('ARCH-01: sr-compat prefers stable cardUid when mf_id exists and falls back safely to legacy path keys', () => {
-  const noteMfId = makeUuid(202);
-  const contentWithId = [
-    '---',
-    'type: card',
-    `mf_id: ${noteMfId}`,
-    '---',
-    '{{c1::A}} 和 {{c2::B}}',
-    '<!--mf-cid:11223344-->',
-    '<!--SR:!2026-12-30,10,250!2027-01-05,20,270-->',
-  ].join('\n');
-
-  const subCards = cardParser.parseCardNote(contentWithId);
-  const seeded = srCompat.seedFsrsStoreFromNote({
-    filePath: 'Cards/Stable.md',
-    content: contentWithId,
-    subCards,
-    store: {},
-  });
-  assert.equal(seeded.imported, 2);
-  assert.equal(seeded.store[`${noteMfId}::11223344-c1`].due, '2026-12-30');
-  assert.equal(seeded.store[`${noteMfId}::11223344-c2`].due, '2027-01-05');
-
-  // If legacy path key already exists, seedFsrsStoreFromNote does NOT duplicate or overwrite
-  const withLegacy = { 'Cards/Stable.md#cloze-1': { reps: 55, due: '2027-02-01' } };
-  const seeded2 = srCompat.seedFsrsStoreFromNote({
-    filePath: 'Cards/Stable.md',
-    content: contentWithId,
-    subCards,
-    store: withLegacy,
-  });
-  assert.equal(seeded2.imported, 1, 'only c2 should be imported; c1 already exists under legacy key');
-  assert.equal(seeded2.store['Cards/Stable.md#cloze-1'].reps, 55);
-  assert.ok(seeded2.store[`${noteMfId}::11223344-c2`]);
-
-  // Explicit legacy -> stable store migration preserves exact FSRS state
-  const mig = srCompat.migrateLegacyStoreKeysForNote({
-    filePath: 'Cards/Stable.md',
-    noteMfId,
-    subCards,
-    store: seeded2.store,
-  });
-  assert.equal(mig.migrated, 1);
-  assert.equal(mig.store[`${noteMfId}::11223344-c1`].reps, 55);
-  assert.equal(mig.store['Cards/Stable.md#cloze-1'], undefined);
 });
 
 // ===========================================================================

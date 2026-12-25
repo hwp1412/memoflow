@@ -18,7 +18,7 @@ const { UUID_RE } = require('../scheduling/schema.js');
 const { convertAnkiCloze, hasClozeMarker, countClozeCards } = require('../data/card.js');
 
 const SUB_CARD_ID_RE = /^[a-f0-9]{8,32}$/i;
-const VALID_SCHEDULERS = Object.freeze(['builtin-fsrs', 'spaced-repetition']);
+const VALID_SCHEDULERS = Object.freeze(['builtin-fsrs']);
 
 function formatSubCardAnchor(subCardId) {
   return `<!--mf-cid:${String(subCardId).toLowerCase()}-->`;
@@ -185,9 +185,6 @@ function planScheduledCloze(
   if (mfParentId) frontmatter.mf_parent_id = mfParentId.toLowerCase();
   if (mfRootId) frontmatter.mf_root_id = mfRootId.toLowerCase();
   if (validatedInitialDue) frontmatter.mf_card_initial_due = validatedInitialDue;
-  if (schedulerId === 'spaced-repetition') {
-    frontmatter.ir_spaced_repetition = true;
-  }
   frontmatter.tags = mergedTags;
 
   // Never emit SR HTML scheduling comments when using built-in FSRS.

@@ -57,13 +57,10 @@ test('the algorithm switcher and legacy switch entry are not exposed in the UI',
 test('activation and revocation still refresh open views', async () => {
   const { plugin } = setup();
   let excerpt = 0;
-  let tree = 0;
   plugin._refreshExcerptViews = () => { excerpt += 1; };
-  plugin._refreshTreeViews = () => { tree += 1; };
   const started = await plugin._mfUs1AutoStartRuntime();
   if (started.ok) {
     await plugin.mfUs1RevokeUnifiedAuthorization();
     assert.ok(excerpt >= 1);
-    assert.ok(tree >= 1);
   }
 });

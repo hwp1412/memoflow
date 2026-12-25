@@ -58,7 +58,7 @@ test('computeCardNoteProjection aggregates multi-sub-card states for both stable
     mf_card_lapses: 0,
     mf_is_leech: false,
     mf_card_reps: 0,
-    mf_scheduler: 'spaced-repetition',
+    mf_scheduler: 'builtin-fsrs',
   });
 
   // One-way invariant: FSRS store is never mutated

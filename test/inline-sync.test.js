@@ -17,13 +17,6 @@ function extractBlock(file, start, end) {
   return src.slice(afterStart, e).trim();
 }
 
-test('main.js inlined tree-core block is identical to tree-core.js', () => {
-  assert.equal(
-    extractBlock('main.js', '// >>> tree-core-functions', '// <<< tree-core-functions'),
-    extractBlock('tree-core.js', '// >>> tree-core-functions', '// <<< tree-core-functions')
-  );
-});
-
 test('main.js inlined spaced-repetition block is identical to its tested core', () => {
   assert.equal(
     extractBlock('main.js', '// >>> spaced-repetition-core-functions', '// <<< spaced-repetition-core-functions'),

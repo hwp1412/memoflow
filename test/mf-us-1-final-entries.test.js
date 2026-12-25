@@ -1,6 +1,6 @@
 'use strict';
 
-// HOST-CLOSURE final entries — R3 checkpoint metadata, SKIP pointer, Shadow.
+// HOST-CLOSURE final entries — SKIP pointer, Shadow.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -27,30 +27,6 @@ function setup(mode, overrides = {}) {
   app.activeFile = file;
   return { plugin, app, file };
 }
-
-test('unified checkpoint saves reading metadata only', async () => {
-  const { plugin, app, file } = setup('unified');
-  const result = await plugin.addCheckpoint('reached section 2');
-  assert.equal(result.ok, true);
-  const fm = app.vault.readFm(file);
-  assert.equal(Array.isArray(fm.checkpoints), true);
-  assert.equal(fm.checkpoints[0].note, 'reached section 2');
-  assert.equal(Number(fm.mf_revision), 1, 'revision unchanged');
-  assert.equal(String(fm.mf_not_before), 'null');
-  assert.equal(Number(fm.interval), 8, 'interval unchanged');
-  assert.equal(Number(fm.priority), 50);
-  assert.match(getNotices(app).join('\n'), /仅阅读元数据/);
-});
-
-test('unified checkpoint refuses an interval override instead of rewriting scheduling', async () => {
-  const { plugin, app, file } = setup('unified');
-  const before = app.vault.readContent(file);
-  await plugin.addCheckpoint('7d::push out');
-  assert.equal(app.vault.readContent(file), before);
-  assert.match(getNotices(app).join('\n'), /不能修改学习间隔/);
-});
-
-
 
 test('skip only moves the session pointer and never writes scheduling fields', async () => {
   const { plugin, app, file } = setup('unified');

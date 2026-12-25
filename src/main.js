@@ -3,7 +3,7 @@
 const { Platform, Notice, MarkdownView, TFile } = require('obsidian');
 const BasePlugin = require('../main.js');
 const dateCore = require('../date-core.js');
-const treeCore = require('../tree-core.js');
+const hierarchy = require('./data/hierarchy.js');
 const extractCore = require('./data/extract.js');
 const pdfPage = require('./data/pdf-page.js');
 const pdfHighlight = require('./data/pdf-highlight.js');
@@ -122,11 +122,6 @@ class MemoFlowPlugin extends BasePlugin {
       id: 'memoflow-concept-study',
       name: '按当前 Concept 概念专注学习',
       callback: () => this.startConceptStudy(),
-    });
-    this.addCommand({
-      id: 'memoflow-import-sr-fsrs',
-      name: '导入已有 SR 卡片进度到内置 FSRS',
-      callback: () => this.importSrProgressToFsrs(),
     });
     this.addCommand({
       id: 'memoflow-review-leeches',
@@ -267,43 +262,20 @@ class MemoFlowPlugin extends BasePlugin {
     return this.getCardSchedulerRegistry().onReviewEvent(listener);
   }
 
-  isSpacedRepetitionReady() {
-    return this.getCardSchedulerRegistry().get('spaced-repetition').isReady();
-  }
-
-  _notifyCardSchedulerUnavailable(s) {
-    new Notice(s?.id === 'spaced-repetition'
-      ? '需要先安装并启用 Spaced Repetition 才能复习卡片。'
-      : '当前闪卡调度引擎尚未就绪，请检查设置。');
+  _notifyCardSchedulerUnavailable() {
+    new Notice('内置 FSRS 闪卡调度引擎尚未就绪，请检查设置。');
   }
 
   reviewCards() {
-    const scheduler = this.getActiveCardScheduler();
-    if (!scheduler || !scheduler.isReady()) {
-      this._notifyCardSchedulerUnavailable(scheduler);
-      return;
-    }
-    if (scheduler.getCapabilities().supportsDirectReview) {
-      return this.openCardReview();
-    }
-    return super.reviewCards();
+    return this.openCardReview();
   }
 
   async reviewCardsInNote(file = this.app.workspace.getActiveFile()) {
-    const scheduler = this.getActiveCardScheduler();
-    if (!scheduler || !scheduler.isReady()) {
-      this._notifyCardSchedulerUnavailable(scheduler);
+    if (!file) {
+      new Notice('请先打开一张卡片笔记。');
       return;
     }
-    if (scheduler.getCapabilities().supportsDirectReview) {
-      if (!file) {
-        new Notice('请先打开一张卡片笔记。');
-        return;
-      }
-      await this._openReviewView('cards', [file.path]);
-      return;
-    }
-    return super.reviewCardsInNote(file);
+    await this._openReviewView('cards', [file.path]);
   }
 
   _applyChineseCommandNames() {
@@ -345,7 +317,6 @@ class MemoFlowPlugin extends BasePlugin {
       { label: MENU_LABELS.current[7], run: () => this.openParent() },
       { label: MENU_LABELS.current[9], run: () => this.toggleReadPoint() },
       { label: MENU_LABELS.current[10], run: () => this.jumpToReadPoint() },
-      { label: MENU_LABELS.current[11], run: () => this.addCheckpoint() },
     ]);
   }
 
@@ -354,9 +325,7 @@ class MemoFlowPlugin extends BasePlugin {
       { label: MENU_LABELS.toolkit[0], run: () => this.openDashboard() },
       { label: MENU_LABELS.toolkit[1], run: () => this.openDashboard('stats') },
       { label: MENU_LABELS.toolkit[2], run: () => this._activateQueueView() },
-      { label: MENU_LABELS.toolkit[3], run: () => this._activateKnowledgeTree() },
-      { label: MENU_LABELS.toolkit[4], run: () => this._activateKnowledgeTreeSidebar() },
-      { label: MENU_LABELS.toolkit[5], run: () => this.openUserGuide() },
+      { label: MENU_LABELS.toolkit[3], run: () => this.openUserGuide() },
     ]);
   }
 
@@ -365,7 +334,6 @@ class MemoFlowPlugin extends BasePlugin {
       { label: '恢复当前主题（重新激活）…', run: () => this.reactivateCurrent() },
       { label: MENU_LABELS.advanced[0], run: () => this.subsetReview() },
       { label: '按当前 Concept 概念专注学习', run: () => this.startConceptStudy() },
-      { label: '导入已有 SR 卡片进度到内置 FSRS', run: () => this.importSrProgressToFsrs() },
       { label: '查看顽固错题（Leech）清单', run: () => this.openLeechReview() },
       { label: '旧库迁移向导（预览 / 备份 / 回滚）', run: () => this.openMigrationWizard() },
       { label: MENU_LABELS.advanced[1], run: () => this.mercy() },
@@ -374,11 +342,9 @@ class MemoFlowPlugin extends BasePlugin {
       { label: MENU_LABELS.advanced[3], run: () => this.splitArticle() },
       { label: MENU_LABELS.advanced[4], run: () => this.splitBook() },
       { label: '从 PDF 目录自动拆章', run: () => this.splitPdfByToc() },
-      { label: MENU_LABELS.advanced[5], run: async () => { await this.createCategory(); this._refreshTreeViews(); } },
-      { label: MENU_LABELS.advanced[6], run: async () => { await this.reparentActive(); this._refreshTreeViews(); } },
-      { label: MENU_LABELS.advanced[7], run: () => this.seedInlineCards() },
-      { label: MENU_LABELS.advanced[8], run: () => this.migrateLegacyCards() },
-      { label: MENU_LABELS.advanced[9], run: () => this.performanceDiagnostics() },
+      { label: MENU_LABELS.advanced[5], run: () => this.seedInlineCards() },
+      { label: MENU_LABELS.advanced[6], run: () => this.migrateLegacyCards() },
+      { label: MENU_LABELS.advanced[7], run: () => this.performanceDiagnostics() },
     ]);
   }
 
@@ -564,12 +530,6 @@ class MemoFlowPlugin extends BasePlugin {
         view.scheduleRefresh('grade-complete');
       }
     }
-    for (const type of ['ir-tree-view', 'ir-tree-sidebar']) {
-      for (const leaf of this.app.workspace.getLeavesOfType(type)) {
-        const view = leaf.view;
-        if (view?.needsRender && typeof view._requestBodyRender === 'function') view._requestBodyRender();
-      }
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -749,9 +709,7 @@ class MemoFlowPlugin extends BasePlugin {
         case 'grade':
         case 'complete': {
           if (fm.type === 'card') {
-            const scheduler = this.getActiveCardScheduler();
-            const label = scheduler?.id === 'builtin-fsrs' ? '内置 FSRS' : 'Spaced Repetition';
-            new Notice(`卡片复习由${label}管理；请点击「复习此卡」或用「下一项」继续。`);
+            new Notice('卡片复习由内置 FSRS 管理；请点击「复习此卡」或用「下一项」继续。');
             return;
           }
           const graded = await this._gradeTopic(file, fm, this._todayKey());
@@ -895,7 +853,7 @@ class MemoFlowPlugin extends BasePlugin {
       separator();
       add('设置优先级…', 'priority');
       add('手动排期…', 'schedule');
-      if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path || fm.sioyek_path)) {
+      if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path)) {
       }
       add('延后 1 天', 'postpone', { days: 1 });
       add('延后 3 天', 'postpone', { days: 3 });
@@ -951,9 +909,8 @@ class MemoFlowPlugin extends BasePlugin {
     type.textContent = fm.type === 'source' ? '阅读' : (fm.type === 'card' ? '卡片' : '摘录');
     const hint = document.createElement('span');
     hint.className = 'mf-rb-hint';
-    const cardSchedulerLabel = this.getActiveCardScheduler?.()?.id === 'builtin-fsrs' ? '内置 FSRS' : 'Spaced Repetition';
     hint.textContent = fm.type === 'card'
-      ? `卡片由 ${cardSchedulerLabel} 评分，完成后点下一项`
+      ? '卡片由内置 FSRS 评分，完成后点下一项'
       : (fm.type === 'extract' ? '按间隔推进点「评阅并下一项」；已完全消化再点「标记完成」' : '读到这里就评阅并进入下一项');
     main.append(dot, label, sep, type, hint);
 
@@ -971,7 +928,7 @@ class MemoFlowPlugin extends BasePlugin {
       main.appendChild(priority);
     }
 
-    if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path || fm.sioyek_path)) {
+    if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path)) {
       const page = document.createElement('button');
       page.type = 'button';
       page.className = 'mf-rb-page';
@@ -1733,7 +1690,7 @@ class MemoFlowPlugin extends BasePlugin {
     const priority = Math.min(100, Math.max(1, Number(fm.priority) || 50));
     const baseInterval = Math.max(1, Math.ceil(priority * 0.15));
     const sourceType = fm.source_type || 'pdf';
-    const pdfPath = fm.pdf_path || fm.sioyek_path || null;
+    const pdfPath = fm.pdf_path || null;
     const pdfVaultPath = fm.pdf_vault_path || null;
     const dateAdded = fm.date_added || this._todayKey();
     const fmt = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
@@ -1945,10 +1902,6 @@ class MemoFlowPlugin extends BasePlugin {
     await this._openReviewView('learn', session.paths.slice());
   }
 
-  isBuiltInFsrsEnabled() {
-    return this.getCardSchedulerRegistry().getActiveId() === 'builtin-fsrs';
-  }
-
   _fsrsConfig() {
     const retention = Number(this.settings?.cards?.desired_retention);
     const threshold = Number(this.settings?.cards?.leech_threshold);
@@ -2062,7 +2015,7 @@ class MemoFlowPlugin extends BasePlugin {
   async openCardSourceNote(cardFile) {
     if (!cardFile) return null;
     const fm = this.app.metadataCache.getFileCache(cardFile)?.frontmatter;
-    const targetName = treeCore.linkTargetName(fm?.source);
+    const targetName = hierarchy.linkTargetName(fm?.source);
     if (!targetName) {
       new Notice('该卡片没有关联的父摘录或来源笔记。', 5000);
       return null;
@@ -2078,14 +2031,6 @@ class MemoFlowPlugin extends BasePlugin {
     const leaf = this.app.workspace.getLeaf('tab');
     await leaf.openFile(dest);
     return dest;
-  }
-
-  async importSrProgressToFsrs() {
-    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
-    const result = await scheduler.migrateFromLegacy();
-    const upgradedNote = result.upgradedKeys > 0 ? `，升级稳定键 ${result.upgradedKeys} 条` : '';
-    new Notice(`SR 进度导入完成：扫描 ${result.scannedNotes} 篇卡片笔记，新导入 ${result.totalImported} 张子卡进度${upgradedNote}（未修改原笔记）。`, 8000);
-    return { scannedNotes: result.scannedNotes, totalImported: result.totalImported, upgradedKeys: result.upgradedKeys };
   }
 
   async openLeechReview() {
@@ -2403,12 +2348,7 @@ class MemoFlowPlugin extends BasePlugin {
     });
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
     const preview = built.selected.length > 24 ? `${built.selected.slice(0, 24)}…` : built.selected;
-    const activeScheduler = this.getActiveCardScheduler();
-    const cardSuffix = activeScheduler?.isReady()
-      ? ''
-      : (activeScheduler?.id === 'spaced-repetition'
-        ? '（启用 Spaced Repetition 或切换为内置 FSRS 后才能复习）'
-        : '（闪卡调度引擎未就绪）');
+    const cardSuffix = this.getActiveCardScheduler()?.isReady() ? '' : '（闪卡调度引擎未就绪）';
     new Notice(`已生成挖空卡：${created.name} · [${preview}]${cardSuffix}`, 6000);
     return created;
   }
@@ -2438,14 +2378,8 @@ class MemoFlowPlugin extends BasePlugin {
           question: value.question,
           answer: value.answer,
         });
-        const activeScheduler = this.getActiveCardScheduler();
-        const cardReady = Boolean(activeScheduler && activeScheduler.isReady());
-        const suffix = cardReady
-          ? ''
-          : (activeScheduler?.id === 'spaced-repetition'
-            ? '（启用 Spaced Repetition 或切换为内置 FSRS 后才能复习）'
-            : '（闪卡调度引擎未就绪）');
-        new Notice(`卡片已创建：${created.name}${suffix}`, 6000);
+        const cardReady = Boolean(this.getActiveCardScheduler()?.isReady());
+        new Notice(`卡片已创建：${created.name}${cardReady ? '' : '（闪卡调度引擎未就绪）'}`, 6000);
         if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
         const leaf = this.app.workspace.getLeaf('tab');
         await leaf.openFile(created.file);
@@ -2481,7 +2415,7 @@ class MemoFlowPlugin extends BasePlugin {
     if (seen.has(file.path)) return null;
     const nextSeen = new Set(seen);
     nextSeen.add(file.path);
-    const name = treeCore.linkTargetName(fm.source) || treeCore.linkTargetName(fm.parent);
+    const name = hierarchy.linkTargetName(fm.source) || hierarchy.linkTargetName(fm.parent);
     if (!name) return null;
     const matches = this._hierarchyRows().filter(row => row.tfile.basename.toLowerCase() === name.toLowerCase());
     if (matches.length !== 1) return null;

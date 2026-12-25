@@ -153,30 +153,27 @@ function createHarness({ engine = 'fsrs', srInstalled = false, mode = 'unified',
   };
 }
 
-test('SchedulerRegistry validates and exposes full CardScheduler contract for both engines', () => {
+test('SchedulerRegistry exposes the built-in FSRS CardScheduler contract only', () => {
   const { plugin } = createHarness({ engine: 'fsrs', srInstalled: true });
   const registry = createCardSchedulerRegistry({ plugin });
 
   const fsrsSched = registry.get('builtin-fsrs');
-  const srSched = registry.get('spaced-repetition');
   assert.ok(fsrsSched);
-  assert.ok(srSched);
   assert.equal(assertCardSchedulerContract(fsrsSched), true);
-  assert.equal(assertCardSchedulerContract(srSched), true);
   for (const method of REQUIRED_SCHEDULER_METHODS) {
     assert.equal(typeof fsrsSched[method], 'function', `builtin-fsrs missing ${method}`);
-    assert.equal(typeof srSched[method], 'function', `spaced-repetition missing ${method}`);
   }
 
-  // Legacy aliases map cleanly
+  // Legacy aliases also resolve to the single built-in engine; settings can no longer switch it.
   assert.equal(registry.get('fsrs'), fsrsSched);
-  assert.equal(registry.get('sr'), srSched);
+  assert.equal(registry.get('sr'), fsrsSched);
+  assert.equal(registry.get('spaced-repetition'), fsrsSched);
   assert.equal(registry.getActiveId(), SCHEDULER_IDS.BUILTIN_FSRS);
   assert.equal(registry.getActive(), fsrsSched);
 
   plugin.settings.cards.engine = 'sr';
-  assert.equal(registry.getActiveId(), SCHEDULER_IDS.SPACED_REPETITION);
-  assert.equal(registry.getActive(), srSched);
+  assert.equal(registry.getActiveId(), SCHEDULER_IDS.BUILTIN_FSRS);
+  assert.equal(registry.getActive(), fsrsSched);
 
   // Rejects incomplete scheduler objects
   const emptyReg = new SchedulerRegistry();
@@ -292,7 +289,7 @@ test('BuiltInFsrsScheduler supports stable mf_id::subCardId, legacy fallback, re
   unsubscribe();
 });
 
-test('Dual-engine isolation: when SR is installed and FSRS is selected, SR comments are NEVER read during scheduling', async () => {
+test('Built-in FSRS isolation: SR comments are never read even when the SR plugin is installed', async () => {
   const { plugin, openedViews } = createHarness({
     engine: 'fsrs',
     srInstalled: true, // SR plugin IS installed!
@@ -359,10 +356,8 @@ test('Dual-engine isolation: when SR is installed and FSRS is selected, SR comme
   // 6. CRITICAL ISOLATION ASSERTION: fsrs_store was NOT auto-seeded from <!--SR:!2099-01-01,...-->!
   assert.equal(plugin.settings.fsrs_store['Cards/FutureSr.md#basic-0'], undefined);
 
-  // 7. Only explicit migrateFromLegacy() imports SR comments
-  const migrated = await plugin.getActiveCardScheduler().migrateFromLegacy();
-  assert.equal(migrated.totalImported, 1);
-  assert.equal(plugin.settings.fsrs_store['Cards/FutureSr.md#basic-0'].due, '2099-01-01');
+  // 7. There is no SR-progress import path anymore: the legacy migration API was retired.
+  assert.equal(typeof plugin.getActiveCardScheduler().migrateFromLegacy, 'undefined');
 });
 
 test('Consistency across Dashboard, Mixed Queue (Unified & Legacy), Session, and Review when NO SR is installed (FSRS mode)', async () => {
@@ -412,41 +407,4 @@ test('Consistency across Dashboard, Mixed Queue (Unified & Legacy), Session, and
   assert.deepEqual(new Set(legacyCardPaths), new Set(unifiedCardPaths));
   assert.deepEqual(new Set(snapshotCardPaths), new Set(unifiedCardPaths));
   assert.deepEqual(new Set(reviewPaths), new Set(unifiedCardPaths));
-});
-
-test('Consistency across all 4 surfaces in SR compatibility mode (installed vs missing)', async () => {
-  const cards = [
-    { filePath: 'Cards/SrDue.md', fm: { type: 'card', status: 'active' }, content: 'Q1\n?\nA1\n<!--SR:!2020-01-01,5,250-->' },
-    { filePath: 'Cards/SrNew.md', fm: { type: 'card', status: 'active' }, content: 'Q2\n?\nA2' },
-    { filePath: 'Cards/SrFuture.md', fm: { type: 'card', status: 'active' }, content: 'Q3\n?\nA3\n<!--SR:!2099-01-01,30,250-->' },
-  ];
-
-  // SR installed + SR mode
-  const h1 = createHarness({ engine: 'sr', srInstalled: true, mode: 'unified', cards });
-  const m1 = await buildModel({ plugin: h1.plugin, today: TODAY });
-  const p1 = await h1.plugin.buildDuePool({ skipCurrent: false });
-  h1.plugin.settings.session = { date: TODAY_ISO, paths: cards.map(c => c.filePath) };
-  const s1 = await h1.plugin.readSessionSnapshot();
-  await h1.plugin.openCardReview();
-
-  assert.equal(m1.cardScheduler.id, 'spaced-repetition');
-  assert.equal(m1.counts.cardsDue, 2);
-  assert.deepEqual(new Set(p1.map(i => i.tfile.path)), new Set(['Cards/SrDue.md', 'Cards/SrNew.md']));
-  assert.deepEqual(new Set(s1.map(i => i.tfile.path)), new Set(['Cards/SrDue.md', 'Cards/SrNew.md']));
-  assert.deepEqual(new Set(h1.openedViews[0].paths), new Set(['Cards/SrDue.md', 'Cards/SrNew.md']));
-
-  // SR NOT installed + SR mode
-  const h2 = createHarness({ engine: 'sr', srInstalled: false, mode: 'unified', cards });
-  const m2 = await buildModel({ plugin: h2.plugin, today: TODAY });
-  const p2 = await h2.plugin.buildDuePool({ skipCurrent: false });
-  h2.plugin.settings.session = { date: TODAY_ISO, paths: cards.map(c => c.filePath) };
-  const s2 = await h2.plugin.readSessionSnapshot();
-  await h2.plugin.openCardReview();
-
-  assert.equal(m2.srReady, false);
-  assert.equal(m2.counts.cardsDue, 0);
-  assert.equal(p2.length, 0);
-  assert.equal(s2.length, 0);
-  assert.equal(h2.openedViews.length, 0);
-  assert.ok(h2.notices.some(n => n.includes('Spaced Repetition')));
 });

@@ -76,7 +76,7 @@ function attachObsidianInterop(plugin, { obsidianModule = null, onExternalEditDi
         noteMfId: fm.mf_id || null,
         notePath: file.path,
       });
-    const schedulerId = plugin.settings?.cards?.engine === 'sr' ? 'spaced-repetition' : 'builtin-fsrs';
+    const schedulerId = 'builtin-fsrs';
     const rawThreshold = plugin.settings?.cards?.leech_threshold ?? plugin.settings?.cards?.leechThreshold;
     const leechThreshold = Number(rawThreshold) || 8;
     const effectiveToday = todayIso || (typeof plugin._fsrsTodayIso === 'function' ? plugin._fsrsTodayIso() : null);

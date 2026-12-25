@@ -1,6 +1,6 @@
 'use strict';
 
-const treeCore = require('../../tree-core.js');
+const hierarchy = require('./hierarchy.js');
 
 const TERMINAL_STATUSES = new Set(['done', 'dismissed', 'container']);
 
@@ -52,13 +52,13 @@ function extractConceptPolicy(fm) {
 
 function resolveInheritedConcept({ file, rows = [], treeIndex = null } = {}) {
   if (!file) return null;
-  const idx = treeIndex || treeCore.buildTreeIndex(toTreePages(rows));
+  const idx = treeIndex || hierarchy.buildTreeIndex(toTreePages(rows));
   const startPage = idx.pages.find(p => p.path === file.path)
     || idx.byName.get(String(file.basename || '').toLowerCase())
     || null;
   if (!startPage) return null;
 
-  let curName = treeCore.effectiveParent(startPage.fm);
+  let curName = hierarchy.effectiveParent(startPage.fm);
   const seen = new Set([startPage.path]);
   let conceptName = null;
   let conceptPath = null;
@@ -92,7 +92,7 @@ function resolveInheritedConcept({ file, rows = [], treeIndex = null } = {}) {
         }
       }
     }
-    curName = treeCore.effectiveParent(page.fm);
+    curName = hierarchy.effectiveParent(page.fm);
   }
 
   if (!conceptName) return null;
@@ -101,7 +101,7 @@ function resolveInheritedConcept({ file, rows = [], treeIndex = null } = {}) {
 
 function collectConceptSubtreePaths({ conceptFile, rows = [], treeIndex = null, includeDone = false } = {}) {
   if (!conceptFile) return [];
-  const idx = treeIndex || treeCore.buildTreeIndex(toTreePages(rows));
+  const idx = treeIndex || hierarchy.buildTreeIndex(toTreePages(rows));
   const startKey = String(conceptFile.basename || '').toLowerCase();
   if (!startKey) return [];
 

@@ -2,11 +2,9 @@
 
 const { CardDueScanner } = require('./due-scanner.js');
 const { BuiltInFsrsScheduler } = require('./builtin-fsrs-scheduler.js');
-const { SpacedRepetitionScheduler } = require('./sr-scheduler.js');
 
 const SCHEDULER_IDS = Object.freeze({
   BUILTIN_FSRS: 'builtin-fsrs',
-  SPACED_REPETITION: 'spaced-repetition',
 });
 
 const REQUIRED_SCHEDULER_METHODS = Object.freeze([
@@ -20,14 +18,10 @@ const REQUIRED_SCHEDULER_METHODS = Object.freeze([
   'undoReview',
   'forget',
   'listLeeches',
-  'migrateFromLegacy',
 ]);
 
-function normalizeSchedulerId(raw) {
-  const value = String(raw == null ? '' : raw).trim().toLowerCase();
-  if (value === 'sr' || value === 'spaced-repetition' || value === 'spaced_repetition') {
-    return SCHEDULER_IDS.SPACED_REPETITION;
-  }
+function normalizeSchedulerId() {
+  // V1 ships a single card engine: legacy SR/unknown ids are read as built-in FSRS.
   return SCHEDULER_IDS.BUILTIN_FSRS;
 }
 
@@ -76,10 +70,7 @@ class SchedulerRegistry {
   }
 
   getActiveId() {
-    const settings = this._getSettings() || {};
-    const engine = settings?.cards?.engine;
-    if (engine == null || engine === '') return this._defaultId;
-    return normalizeSchedulerId(engine);
+    return this._defaultId;
   }
 
   getActive() {
@@ -124,7 +115,6 @@ function createCardSchedulerRegistry({ plugin, scanner = null, onReviewEvent = n
     defaultId: SCHEDULER_IDS.BUILTIN_FSRS,
   });
   registry.register(new BuiltInFsrsScheduler({ plugin, scanner: sharedScanner, concurrency }));
-  registry.register(new SpacedRepetitionScheduler({ plugin, scanner: sharedScanner, concurrency }));
   if (typeof onReviewEvent === 'function') {
     registry.onReviewEvent(onReviewEvent);
   }
