@@ -3,8 +3,9 @@
 const { Platform, Notice, MarkdownView, TFile } = require('obsidian');
 const BasePlugin = require('../main.js');
 const dateCore = require('../date-core.js');
-const treeCore = require('../tree-core.js');
+const hierarchy = require('./data/hierarchy.js');
 const extractCore = require('./data/extract.js');
+const pdfTextCleanup = require('./data/pdf-text-cleanup.js');
 const pdfPage = require('./data/pdf-page.js');
 const pdfHighlight = require('./data/pdf-highlight.js');
 const pdfRegion = require('./data/pdf-region.js');
@@ -18,30 +19,18 @@ const { MemoFlowOverloadModal } = require('./views/overload-modal.js');
 const { MemoFlowUserGuideModal } = require('./views/user-guide-modal.js');
 const { ExtractOpenModal } = require('./views/extract-open-modal.js');
 const { PdfTocSplitModal } = require('./views/pdf-toc-modal.js');
-const { MemoFlowFilePickerModal } = require('./views/file-picker-modal.js');
-const { EPUB_VIEW_TYPE, MemoFlowEpubView } = require('./views/epub-view.js');
 const { createDefaultSourceRegistry, locator: sourceLocator } = require('./sources/index.js');
-const htmlImport = require('./data/html-import.js');
-const epubReader = require('./data/epub-reader.js');
 const conceptCore = require('./data/concept.js');
-const batchOps = require('./data/batch-ops.js');
-const neuralReview = require('./data/neural-review.js');
-const durationCalibration = require('./data/duration-calibration.js');
 const vaultMigration = require('./data/vault-migration.js');
 const { EntityIdentityIndex, createIdentityIndexBridge } = require('./data/identity-index.js');
 const fsrs = require('./fsrs/index.js');
 const { createCardSchedulerRegistry } = require('./cards/index.js');
-const { SpreadPriorityModal } = require('./views/spread-priority-modal.js');
 const { MigrationWizardModal } = require('./views/migration-wizard-modal.js');
-const { RefinePreviewModal } = require('./views/refine-modal.js');
-const { RefineHistoryModal, formatTime } = require('./views/refine-history-modal.js');
-const { RefineRestoreModal } = require('./views/refine-restore-modal.js');
-const { buildHistoryView } = require('./data/refine-history-read.js');
-const { assertCurrentTrustedState } = require('./data/refine-history.js');
-const { RefineHistoryStore } = require('./data/refine-store.js');
-const { RefineEditorController } = require('./data/refine-editor.js');
 const { ConfirmActionModal } = require('./views/confirm-modal.js');
 const priorityCore = require('./data/priority.js');
+const quickAdmit = require('./data/quick-admit.js');
+const markdownTemplates = require('./data/markdown-templates.js');
+const basesPresets = require('./data/bases-presets.js');
 const cardCore = require('./data/card.js');
 const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
@@ -59,9 +48,12 @@ class MemoFlowPlugin extends BasePlugin {
     this._pdfHighlightTimers = new Map();
     this._pdfPageSaveTimers = new Map();
     this._pdfEventBusCleanups = new Map();
-    this._epubPageSaveTimers = new Map();
     this._activePdfCropCleanup = null;
     this._activeTopicSession = null;
+    this._cardProjectionTimers = new Map();
+    this._cardProjectionLoadTimer = null;
+    this._priorityDiagnostics = new Map();
+    this._priorityDiagnosticLog = new Map();
     this.identityIndex = new EntityIdentityIndex();
     this._identityBridge = createIdentityIndexBridge({ app: this.app, plugin: this, index: this.identityIndex });
     this.applyUiTheme();
@@ -69,7 +61,6 @@ class MemoFlowPlugin extends BasePlugin {
 
     this.registerView(VIEW_TYPE, leaf => new MemoFlowDashboardView(leaf, this));
     this.registerView(REVIEW_VIEW_TYPE, leaf => new MemoFlowReviewView(leaf, this));
-    this.registerView(EPUB_VIEW_TYPE, leaf => new MemoFlowEpubView(leaf, this));
     this._obsidianInterop = attachObsidianInterop(this);
     this._superMemoWiring = attachSuperMemoWiring(this);
     this.getAnalyticsService();
@@ -126,54 +117,9 @@ class MemoFlowPlugin extends BasePlugin {
       callback: () => this.startPdfRegionExtract(),
     });
     this.addCommand({
-      id: 'memoflow-split-pdf-toc',
-      name: '从 PDF 目录自动拆章',
-      callback: () => this.splitPdfByToc(),
-    });
-    this.addCommand({
-      id: 'memoflow-import-local-html',
-      name: '导入本地 HTML 文件为阅读来源',
-      callback: () => this.importLocalHtml(),
-    });
-    this.addCommand({
-      id: 'memoflow-import-epub',
-      name: '导入本地 EPUB 电子书为阅读来源',
-      callback: () => this.importLocalEpub(),
-    });
-    this.addCommand({
-      id: 'memoflow-open-epub',
-      name: '打开当前来源的 EPUB 阅读器',
-      callback: () => this.openEpub(),
-    });
-    this.addCommand({
       id: 'memoflow-open-source-note-shell',
       name: '打开当前来源的 Markdown 笔记壳',
       callback: () => this.openActiveSourceNoteShell?.(),
-    });
-    this.addCommand({
-      id: 'memoflow-neural-review',
-      name: '开始双链联想复习（Neural Review）',
-      callback: () => this.startNeuralReview(),
-    });
-    this.addCommand({
-      id: 'memoflow-spread-priority',
-      name: '分支优先级重分布（Spread Priority）',
-      callback: () => this.openSpreadPriorityDialog(),
-    });
-    this.addCommand({
-      id: 'memoflow-concept-study',
-      name: '按当前 Concept 概念专注学习',
-      callback: () => this.startConceptStudy(),
-    });
-    this.addCommand({
-      id: 'memoflow-calibration-report',
-      name: '查看真实耗时与预算校准建议',
-      callback: () => this.showCalibrationReport(),
-    });
-    this.addCommand({
-      id: 'memoflow-import-sr-fsrs',
-      name: '导入已有 SR 卡片进度到内置 FSRS',
-      callback: () => this.importSrProgressToFsrs(),
     });
     this.addCommand({
       id: 'memoflow-review-leeches',
@@ -181,33 +127,32 @@ class MemoFlowPlugin extends BasePlugin {
       callback: () => this.openLeechReview(),
     });
     this.addCommand({
-      id: 'memoflow-migration-wizard',
-      name: '旧库迁移向导（预览 / 备份 / 回滚）',
-      callback: () => this.openMigrationWizard(),
-    });
-    this.addCommand({
-      id: 'memoflow-refine-extract',
-      name: '原位精简当前摘录',
-      callback: () => this._getRefineController().refineActive(),
-    });
-    this.addCommand({
-      id: 'memoflow-restore-refine',
-      name: '恢复上次精简',
-      callback: () => this._getRefineController().restoreActive(),
-    });
-    this.addCommand({
-      id: 'memoflow-refine-history',
-      name: '查看精简历史',
-      callback: () => this.openRefineHistory(),
-    });
-    this.addCommand({
       id: 'memoflow-undo-mercy',
       name: '撤销上次过载处理（Mercy）',
       callback: () => this.undoLastMercy(),
     });
+    this.addCommand({
+      id: 'memoflow-quick-admit',
+      name: '加入 MemoFlow 学习队列',
+      callback: () => this.quickAdmitFile(),
+    });
+    this.addCommand({
+      id: 'memoflow-generate-bases-presets',
+      name: '一键生成 MemoFlow Bases 预设视图',
+      callback: () => this.generateBasesPresetFiles(),
+    });
 
     this._applyChineseCommandNames();
 
+    this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+      if (!file || (file.extension !== 'md' && file.extension !== 'pdf')) return;
+      if (typeof menu?.addItem !== 'function') return;
+      menu.addItem(item => {
+        item.setTitle('加入 MemoFlow 学习队列')
+          .setIcon('plus')
+          .onClick(() => { void this.quickAdmitFile(file); });
+      });
+    }));
     this.registerEvent(this.app.workspace.on('file-open', () => this._syncReadingSurface()));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this._syncReadingSurface()));
     this.registerEvent(this.app.workspace.on('layout-change', () => this._syncReadingSurface()));
@@ -215,6 +160,7 @@ class MemoFlowPlugin extends BasePlugin {
       this.registerEvent(this.app.metadataCache.on('changed', file => {
         this._identityBridge?.onMetadataChanged(file);
         this._schedulePdfHighlightSync();
+        this._notePriorityDiagnostic(file);
       }));
     }
     if (typeof this.app.vault?.on === 'function') {
@@ -226,10 +172,19 @@ class MemoFlowPlugin extends BasePlugin {
         this._identityBridge?.onRename(file, oldPath);
         this._schedulePdfHighlightSync();
       }));
+      // MF-QA-03: card body edits change the live sub-card set; recompute the six
+      // card projections after a debounce (the unchanged guard stops write loops).
+      this.registerEvent(this.app.vault.on('modify', file => {
+        if (!file || file.extension !== 'md') return;
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        if (fm?.type !== 'card') return;
+        this._scheduleCardNoteProjection(file);
+      }));
     }
     this.app.workspace.onLayoutReady(() => {
       this._identityBridge?.syncFromRows();
       this._syncReadingSurface();
+      this._scheduleAllCardNoteProjection();
     });
   }
 
@@ -295,6 +250,89 @@ class MemoFlowPlugin extends BasePlugin {
     });
   }
 
+  _runCardNoteProjection(file) {
+    if (!file || typeof this.syncCardNoteProjection !== 'function') return Promise.resolve();
+    return Promise.resolve(this.syncCardNoteProjection(file)).catch(error => {
+      console.warn('[MemoFlow] card note projection sync failed', error);
+    });
+  }
+
+  // Debounced per-file card projection trigger (MF-QA-03). The sync itself is a
+  // no-op when the projection is unchanged, so the follow-up modify event cannot
+  // loop forever.
+  _scheduleCardNoteProjection(file, delay = 500) {
+    if (!file?.path) return;
+    if (!this._cardProjectionTimers) this._cardProjectionTimers = new Map();
+    const existing = this._cardProjectionTimers.get(file.path);
+    if (existing && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(existing);
+    }
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+      void this._runCardNoteProjection(file);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      this._cardProjectionTimers.delete(file.path);
+      void this._runCardNoteProjection(file);
+    }, delay);
+    this._cardProjectionTimers.set(file.path, timer);
+  }
+
+  // Recompute all card note projections once after plugin load (MF-QA-03).
+  _scheduleAllCardNoteProjection(delay = 800) {
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
+    if (this._cardProjectionLoadTimer) window.clearTimeout(this._cardProjectionLoadTimer);
+    this._cardProjectionLoadTimer = window.setTimeout(async () => {
+      this._cardProjectionLoadTimer = null;
+      if (typeof this.syncCardNoteProjection !== 'function') return;
+      const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
+        .filter(row => row?.tfile && row?.fm?.type === 'card');
+      for (const row of rows) {
+        try { await this.syncCardNoteProjection(row.tfile); } catch (error) {
+          console.warn('[MemoFlow] card note projection sync failed', error);
+        }
+      }
+    }, delay);
+  }
+
+  _recordPriorityDiagnostic(file, diagnostic) {
+    if (!this._priorityDiagnostics) this._priorityDiagnostics = new Map();
+    if (!this._priorityDiagnosticLog) this._priorityDiagnosticLog = new Map();
+    const record = { ...diagnostic, path: file.path, filePath: file.path };
+    this._priorityDiagnostics.set(file.path, record);
+    const signature = `${diagnostic.code}|${String(diagnostic.value)}`;
+    if (this._priorityDiagnosticLog.get(file.path) !== signature) {
+      this._priorityDiagnosticLog.set(file.path, signature);
+      console.warn('[MemoFlow] invalid priority diagnostic', record);
+    }
+    return record;
+  }
+
+  _clearPriorityDiagnostic(path) {
+    if (!path) return;
+    this._priorityDiagnostics?.delete?.(path);
+    this._priorityDiagnosticLog?.delete?.(path);
+  }
+
+  // MF-QA-07: report an invalid priority (read-only) so the reading bar and the
+  // console can show a non-blocking warning. The stored value is never rewritten.
+  _notePriorityDiagnostic(file) {
+    try {
+      if (!file || file.extension !== 'md') return;
+      const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      if (!fm || (fm.type !== 'source' && fm.type !== 'extract')) return;
+      const diagnostic = priorityCore.diagnosePriority(fm.priority);
+      if (diagnostic.valid) { this._clearPriorityDiagnostic(file.path); return; }
+      this._recordPriorityDiagnostic(file, diagnostic);
+      this._syncReadingSurface();
+    } catch (error) { /* diagnostics must never break a metadata event */ }
+  }
+
+  getPriorityDiagnostics(filePath = null) {
+    const values = Array.from(this._priorityDiagnostics?.values?.() || []);
+    return filePath == null ? values : values.filter(entry => entry.path === filePath);
+  }
+
   getCardSchedulerRegistry() {
     if (!this._cardSchedulerRegistry) {
       this._cardSchedulerRegistry = createCardSchedulerRegistry({ plugin: this });
@@ -329,43 +367,20 @@ class MemoFlowPlugin extends BasePlugin {
     return this.getCardSchedulerRegistry().onReviewEvent(listener);
   }
 
-  isSpacedRepetitionReady() {
-    return this.getCardSchedulerRegistry().get('spaced-repetition').isReady();
-  }
-
-  _notifyCardSchedulerUnavailable(s) {
-    new Notice(s?.id === 'spaced-repetition'
-      ? '需要先安装并启用 Spaced Repetition 才能复习卡片。'
-      : '当前闪卡调度引擎尚未就绪，请检查设置。');
+  _notifyCardSchedulerUnavailable() {
+    new Notice('内置 FSRS 闪卡调度引擎尚未就绪，请检查设置。');
   }
 
   reviewCards() {
-    const scheduler = this.getActiveCardScheduler();
-    if (!scheduler || !scheduler.isReady()) {
-      this._notifyCardSchedulerUnavailable(scheduler);
-      return;
-    }
-    if (scheduler.getCapabilities().supportsDirectReview) {
-      return this.openCardReview();
-    }
-    return super.reviewCards();
+    return this.openCardReview();
   }
 
   async reviewCardsInNote(file = this.app.workspace.getActiveFile()) {
-    const scheduler = this.getActiveCardScheduler();
-    if (!scheduler || !scheduler.isReady()) {
-      this._notifyCardSchedulerUnavailable(scheduler);
+    if (!file) {
+      new Notice('请先打开一张卡片笔记。');
       return;
     }
-    if (scheduler.getCapabilities().supportsDirectReview) {
-      if (!file) {
-        new Notice('请先打开一张卡片笔记。');
-        return;
-      }
-      await this._openReviewView('cards', [file.path]);
-      return;
-    }
-    return super.reviewCardsInNote(file);
+    await this._openReviewView('cards', [file.path]);
   }
 
   _applyChineseCommandNames() {
@@ -388,8 +403,6 @@ class MemoFlowPlugin extends BasePlugin {
     return this._runActionMenu(MENU_LABELS.captureTitle, [
       { label: MENU_LABELS.capture[0], run: () => this.newSource() },
       { label: MENU_LABELS.capture[1], run: () => this.importClipping() },
-      { label: '导入本地 HTML 网页', run: () => this.importLocalHtml() },
-      { label: '导入本地 EPUB 电子书', run: () => this.importLocalEpub() },
       { label: MENU_LABELS.capture[2], run: () => this.extractClipboard() },
       { label: MENU_LABELS.capture[3], run: () => this.flashcardImageName() },
       { label: MENU_LABELS.capture[4], run: () => this.imageExtractClipboard() },
@@ -409,7 +422,6 @@ class MemoFlowPlugin extends BasePlugin {
       { label: MENU_LABELS.current[7], run: () => this.openParent() },
       { label: MENU_LABELS.current[9], run: () => this.toggleReadPoint() },
       { label: MENU_LABELS.current[10], run: () => this.jumpToReadPoint() },
-      { label: MENU_LABELS.current[11], run: () => this.addCheckpoint() },
     ]);
   }
 
@@ -418,9 +430,7 @@ class MemoFlowPlugin extends BasePlugin {
       { label: MENU_LABELS.toolkit[0], run: () => this.openDashboard() },
       { label: MENU_LABELS.toolkit[1], run: () => this.openDashboard('stats') },
       { label: MENU_LABELS.toolkit[2], run: () => this._activateQueueView() },
-      { label: MENU_LABELS.toolkit[3], run: () => this._activateKnowledgeTree() },
-      { label: MENU_LABELS.toolkit[4], run: () => this._activateKnowledgeTreeSidebar() },
-      { label: MENU_LABELS.toolkit[5], run: () => this.openUserGuide() },
+      { label: MENU_LABELS.toolkit[3], run: () => this.openUserGuide() },
     ]);
   }
 
@@ -428,11 +438,7 @@ class MemoFlowPlugin extends BasePlugin {
     return this._runActionMenu(MENU_LABELS.advancedTitle, [
       { label: '恢复当前主题（重新激活）…', run: () => this.reactivateCurrent() },
       { label: MENU_LABELS.advanced[0], run: () => this.subsetReview() },
-      { label: '开始双链联想复习（Neural Review）', run: () => this.startNeuralReview() },
       { label: '按当前 Concept 概念专注学习', run: () => this.startConceptStudy() },
-      { label: '分支优先级重分布（Spread Priority）', run: () => this.openSpreadPriorityDialog() },
-      { label: '查看真实耗时与预算校准建议', run: () => this.showCalibrationReport() },
-      { label: '导入已有 SR 卡片进度到内置 FSRS', run: () => this.importSrProgressToFsrs() },
       { label: '查看顽固错题（Leech）清单', run: () => this.openLeechReview() },
       { label: '旧库迁移向导（预览 / 备份 / 回滚）', run: () => this.openMigrationWizard() },
       { label: MENU_LABELS.advanced[1], run: () => this.mercy() },
@@ -441,11 +447,9 @@ class MemoFlowPlugin extends BasePlugin {
       { label: MENU_LABELS.advanced[3], run: () => this.splitArticle() },
       { label: MENU_LABELS.advanced[4], run: () => this.splitBook() },
       { label: '从 PDF 目录自动拆章', run: () => this.splitPdfByToc() },
-      { label: MENU_LABELS.advanced[5], run: async () => { await this.createCategory(); this._refreshTreeViews(); } },
-      { label: MENU_LABELS.advanced[6], run: async () => { await this.reparentActive(); this._refreshTreeViews(); } },
-      { label: MENU_LABELS.advanced[7], run: () => this.seedInlineCards() },
-      { label: MENU_LABELS.advanced[8], run: () => this.migrateLegacyCards() },
-      { label: MENU_LABELS.advanced[9], run: () => this.performanceDiagnostics() },
+      { label: MENU_LABELS.advanced[5], run: () => this.seedInlineCards() },
+      { label: MENU_LABELS.advanced[6], run: () => this.migrateLegacyCards() },
+      { label: MENU_LABELS.advanced[7], run: () => this.performanceDiagnostics() },
     ]);
   }
 
@@ -465,6 +469,14 @@ class MemoFlowPlugin extends BasePlugin {
 
   async onunload() {
     this._cancelPdfRegionCrop?.();
+    for (const timer of this._cardProjectionTimers?.values?.() || []) {
+      if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(timer);
+    }
+    this._cardProjectionTimers?.clear?.();
+    if (this._cardProjectionLoadTimer && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(this._cardProjectionLoadTimer);
+      this._cardProjectionLoadTimer = null;
+    }
     if (this._pdfPageSaveTimers) {
       for (const timer of this._pdfPageSaveTimers.values()) {
         if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
@@ -497,16 +509,7 @@ class MemoFlowPlugin extends BasePlugin {
       document.body.classList?.remove?.('mf-theme-paper-ink');
       if (document.body.dataset) delete document.body.dataset.mfTheme;
     }
-    if (this._epubPageSaveTimers) {
-      for (const timer of this._epubPageSaveTimers.values()) {
-        if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
-          window.clearTimeout(timer);
-        }
-      }
-      this._epubPageSaveTimers.clear();
-    }
     this.app.workspace.detachLeavesOfType(REVIEW_VIEW_TYPE);
-    this.app.workspace.detachLeavesOfType(EPUB_VIEW_TYPE);
     this._closeReadingPopover?.();
     for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
       const view = leaf.view;
@@ -605,9 +608,17 @@ class MemoFlowPlugin extends BasePlugin {
       new Notice('当前文件不是 Incremental Reading 来源笔记。');
       return;
     }
+    const rawPdfPath = fm.pdf_path || fm.pdf_vault_path || '';
+    if (!rawPdfPath) {
+      new Notice('此来源的 frontmatter 未配置 pdf_path。请在来源笔记的 Properties 中添加 pdf_path。', 7000);
+      return;
+    }
     const pdf = this._pdfFileForSource(fm);
     if (!pdf) {
-      new Notice('Obsidian 原生 PDF 阅读器需要 Vault 内 PDF；请设置 pdf_vault_path。');
+      // MF-QA-06: name the actual missing path instead of telling the user to
+      // configure a different (wrong) field.
+      const missingPath = sourceLocator.cleanVaultPath(rawPdfPath) || String(rawPdfPath);
+      new Notice(`找不到 PDF 文件：${missingPath}。请检查来源的 pdf_path 是否正确，或把文件移回该路径。`, 8000);
       return;
     }
     const page = Math.max(1, Number(fm.read_point) || 1);
@@ -615,7 +626,196 @@ class MemoFlowPlugin extends BasePlugin {
       await this.app.workspace.openLinkText(`${pdf.path}#page=${page}`, file.path, false);
     } catch (error) {
       console.error('[MemoFlow] could not open native PDF', error);
-      new Notice(`打开 PDF 失败：${error.message || '未知错误'}。确认 PDF 仍在 Vault 内，或检查 pdf_vault_path。`, 7000);
+      new Notice(`打开 PDF 失败：${error.message || '未知错误'}。请检查 pdf_path：${pdf.path} 是否仍在 Vault 内。`, 7000);
+    }
+  }
+
+  // ---- Step 3.2: one-second "加入 MemoFlow 学习队列" -----------------------
+
+  async quickAdmitFile(file = null) {
+    const target = file || this.app.workspace.getActiveFile();
+    if (!target) { new Notice('请先打开或选择一个 Markdown 笔记或 PDF。'); return null; }
+    if (target.extension === 'pdf') return this._quickAdmitPdf(target);
+    if (target.extension === 'md') return this._quickAdmitMarkdown(target);
+    new Notice('仅支持 Markdown 笔记和 PDF 文件。');
+    return null;
+  }
+
+  async _getPdfPageCountForAdmission(pdfFile) {
+    const currentCount = () => {
+      const leaves = this.app.workspace.getLeavesOfType?.('pdf') || [];
+      const view = leaves.map(leaf => leaf.view).find(v => v?.file?.path === pdfFile.path);
+      const num = Number(pdfPage.getPdfDocument(view)?.numPages);
+      return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
+    };
+    const existing = currentCount();
+    if (existing) return existing;
+    try {
+      if (typeof this.app.workspace.getLeaf !== 'function') return 0;
+      const leaf = this.app.workspace.getLeaf('tab');
+      if (!leaf || typeof leaf.openFile !== 'function') return 0;
+      await leaf.openFile(pdfFile);
+      // The native PDF view loads its document asynchronously. Poll briefly so
+      // the one-second admission can still record the real total page count.
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const count = currentCount();
+        if (count) return count;
+      }
+    } catch (error) {
+      console.warn('[MemoFlow] could not read PDF page count for admission', error);
+    }
+    return 0;
+  }
+
+  async _quickAdmitPdf(pdfFile) {
+    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const existing = rows.find(row => quickAdmit.isPdfSourceForFile(row?.fm, pdfFile.path));
+    if (existing) {
+      new Notice(`该 PDF 已有来源笔记：${existing.tfile.basename}`, 5000);
+      return existing.tfile;
+    }
+    const totalPages = await this._getPdfPageCountForAdmission(pdfFile);
+    const todayIso = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(new Date(), 'YYYY-MM-DD');
+    const dateFormat = typeof this._mfUs1CreationDateFormatter === 'function'
+      ? this._mfUs1CreationDateFormatter()
+      : iso => iso;
+    const { planTopicCreation, composeCreationContent } = require('./integration/topic-creation-host.js');
+    const requestId = `quick-admit:pdf:${pdfFile.path}`;
+    const plan = planTopicCreation({ requestId, kind: 'source', priority: quickAdmit.DEFAULT_ADMIT_PRIORITY, today: todayIso });
+    const topic = { ...plan.topic, mf_root_id: plan.topic.mf_id };
+    const draft = quickAdmit.buildPdfSourceDraft({
+      title: pdfFile.basename,
+      pdfPath: pdfFile.path,
+      totalPages,
+      dateAdded: this._todayKey(),
+    });
+    const content = composeCreationContent({
+      content: draft,
+      topic,
+      nextReview: dateFormat(topic.mf_ideal_due),
+    });
+    const folder = this.sourcesFolder();
+    await this._ensureVaultFolder(folder);
+    const baseName = quickAdmit.safeSourceFilename(pdfFile.basename);
+    let name = baseName;
+    let path = `${folder}/${name}.md`;
+    let suffix = 2;
+    while (this._fileByPath(path)) {
+      name = `${baseName} ${suffix++}`;
+      path = `${folder}/${name}.md`;
+    }
+    let created = null;
+    const mfCreation = typeof this._mfUs1CreateTopicFromHost === 'function'
+      ? await this._mfUs1CreateTopicFromHost({ requestId, kind: 'source', priority: quickAdmit.DEFAULT_ADMIT_PRIORITY, path, content })
+      : { handled: false };
+    if (mfCreation.handled) {
+      const status = mfCreation.outcome && mfCreation.outcome.status;
+      if (status !== 'applied' && status !== 'duplicate') {
+        console.error('[MemoFlow] quick admission creation failed', mfCreation.outcome);
+        new Notice(`加入学习队列失败：${(mfCreation.outcome && mfCreation.outcome.reason) || status || '未知错误'}。详情见控制台。`, 9000);
+        return null;
+      }
+      created = this._fileByPath(path);
+      if (!created) {
+        new Notice(`加入学习队列结果未确认：${path}。请检查 Vault。`, 9000);
+        return null;
+      }
+    } else {
+      try {
+        created = await this.app.vault.create(path, content);
+      } catch (error) {
+        console.error('[MemoFlow] quick admission could not create source shell', error);
+        new Notice(`加入学习队列失败：${error.message || '未知错误'}。`, 7000);
+        return null;
+      }
+    }
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    new Notice(`已加入学习队列：${created?.basename || pdfFile.basename}${totalPages ? ` · ${totalPages} 页` : ''}`);
+    return created;
+  }
+
+  async _quickAdmitMarkdown(file) {
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter || null;
+    if (fm && (fm.type === 'source' || fm.type === 'extract' || fm.type === 'card')) {
+      new Notice(`该笔记已是 MemoFlow 条目（${fm.type}），无需重复纳管。`);
+      return null;
+    }
+    const todayIso = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(new Date(), 'YYYY-MM-DD');
+    const dateFormat = typeof this._mfUs1CreationDateFormatter === 'function'
+      ? this._mfUs1CreationDateFormatter()
+      : iso => iso;
+    const { planTopicCreation } = require('./integration/topic-creation-host.js');
+    const plan = planTopicCreation({
+      requestId: `quick-admit:md:${file.path}`,
+      kind: 'source',
+      priority: quickAdmit.DEFAULT_ADMIT_PRIORITY,
+      today: todayIso,
+    });
+    const topic = { ...plan.topic, mf_root_id: plan.topic.mf_id };
+    const patch = quickAdmit.buildMarkdownAdmissionPatch(topic, {
+      nextReview: dateFormat(topic.mf_ideal_due),
+      dateAdded: fm?.date_added || this._todayKey(),
+      sourceType: fm?.source_type || 'article',
+    });
+    patch.tags = quickAdmit.admissionTags(fm?.tags);
+    await this.app.fileManager.processFrontMatter(file, writer => {
+      for (const [key, value] of Object.entries(patch)) writer[key] = value;
+    });
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    new Notice(`已加入学习队列：${file.basename}`);
+    return file;
+  }
+
+  async generateBasesPresetFiles() {
+    const plan = basesPresets.planBasesPresetWrites(name => Boolean(this.app.vault.getAbstractFileByPath(name)));
+    const created = [];
+    for (const file of plan.create) {
+      try {
+        await this.app.vault.create(file.name, file.content);
+        created.push(file.name);
+      } catch (error) {
+        console.error('[MemoFlow] could not create Bases preset', file.name, error);
+        new Notice(`创建 Bases 预设失败：${file.name} — ${error.message || '未知错误'}`, 7000);
+      }
+    }
+    if (plan.skipped.length) {
+      new Notice(`已存在，已跳过（不覆盖）：${plan.skipped.join('、')}`, 6000);
+    }
+    if (created.length) new Notice(`已生成 Bases 预设：${created.join('、')}`, 6000);
+    return { created, skipped: plan.skipped };
+  }
+
+  _templateTimeString() {
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  }
+
+  // Step 3.3: read the user's configured Source/Extract/Card template and merge
+  // it with the system-generated base content. Required properties and mf_id
+  // always come from the base; only non-colliding custom properties/body from
+  // the template are added.
+  async _applyMarkdownTemplate(kind, baseContent, variables = {}) {
+    if (!markdownTemplates.TEMPLATE_KINDS.includes(kind)) return baseContent;
+    const configured = markdownTemplates.templatePathFromSettings(this.settings, kind);
+    if (!configured) return baseContent;
+    const path = configured.replace(/\\/g, '/').replace(/^\/+/, '');
+    const file = this._fileByPath(path) || this.app.vault.getAbstractFileByPath?.(path);
+    if (!file || file.extension !== 'md') {
+      new Notice(`模板文件不存在：${configured}。已使用默认格式。`, 6000);
+      return baseContent;
+    }
+    try {
+      const template = await this.app.vault.cachedRead(file);
+      return markdownTemplates.mergeTemplateContent(template, baseContent, { variables });
+    } catch (error) {
+      console.warn('[MemoFlow] could not read Markdown template', error);
+      new Notice(`读取模板失败：${configured}。已使用默认格式。`, 6000);
+      return baseContent;
     }
   }
 
@@ -638,12 +838,6 @@ class MemoFlowPlugin extends BasePlugin {
       const view = leaf.view;
       if (view?.needsRender && typeof view.scheduleRefresh === 'function') {
         view.scheduleRefresh('grade-complete');
-      }
-    }
-    for (const type of ['ir-tree-view', 'ir-tree-sidebar']) {
-      for (const leaf of this.app.workspace.getLeavesOfType(type)) {
-        const view = leaf.view;
-        if (view?.needsRender && typeof view._requestBodyRender === 'function') view._requestBodyRender();
       }
     }
   }
@@ -801,20 +995,6 @@ class MemoFlowPlugin extends BasePlugin {
         case 'quick-cloze':
           await this.quickCloze(file);
           return;
-        case 'refine-extract':
-          if (fm.type !== 'extract') {
-            new Notice('原位精简只支持 Extract。');
-            return;
-          }
-          await this._getRefineController().refineActive();
-          return;
-        case 'refine-history':
-          if (fm.type !== 'extract') {
-            new Notice('精简历史只支持 Extract。');
-            return;
-          }
-          await this.openRefineHistory();
-          return;
         case 'clipboard-extract':
           await this.clipboardExtract(file);
           return;
@@ -839,14 +1019,25 @@ class MemoFlowPlugin extends BasePlugin {
         case 'grade':
         case 'complete': {
           if (fm.type === 'card') {
-            const scheduler = this.getActiveCardScheduler();
-            const label = scheduler?.id === 'builtin-fsrs' ? '内置 FSRS' : 'Spaced Repetition';
-            new Notice(`卡片复习由${label}管理；请点击「复习此卡」或用「下一项」继续。`);
+            new Notice('卡片复习由内置 FSRS 管理；请点击「复习此卡」或用「下一项」继续。');
             return;
           }
           const graded = await this._gradeTopic(file, fm, this._todayKey());
           if (!graded) return;
-          this._recordActiveTopicDuration(file, fm);
+          // MF-QA-05: finish the reading in one atomic flow — grade → consume the
+          // session path (saveSettings) → refresh queue/session surfaces → then
+          // decide what to show based on the updated session length.
+          if (this.settings?.session && typeof this.consumeSessionItem === 'function') {
+            await this.consumeSessionItem(file.path);
+          }
+          if (typeof this._markCollectionViewsStale === 'function') this._markCollectionViewsStale();
+          if (typeof this._flushDeferredCollectionRenders === 'function') this._flushDeferredCollectionRenders();
+          await this._syncReadingSurface?.();
+          const remaining = Array.isArray(this.settings?.session?.paths) ? this.settings.session.paths.length : null;
+          if (remaining === 0) {
+            new Notice('今日队列已清空。');
+            return;
+          }
           await this._openNextSessionTarget(next);
           return;
         }
@@ -904,7 +1095,7 @@ class MemoFlowPlugin extends BasePlugin {
       }
     } catch (error) {
       console.error('[MemoFlow] reading action failed', action, error);
-      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'pdf-region-extract': '框选截图摘录', 'split-pdf-toc': '目录拆章', 'create-card': '制卡', 'quick-cloze': '一键挖空', 'refine-extract': '原位精简', 'refine-history': '精简历史', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
+      new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'pdf-region-extract': '框选截图摘录', 'split-pdf-toc': '目录拆章', 'create-card': '制卡', 'quick-cloze': '一键挖空', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
     } finally {
       this._syncReadingSurface();
     }
@@ -983,14 +1174,10 @@ class MemoFlowPlugin extends BasePlugin {
         add('原地一键挖空制卡', 'quick-cloze');
         add('从当前摘录制卡', 'create-card');
       }
-      if (fm.type === 'extract') {
-        add('原位精简…', 'refine-extract');
-        add('查看精简历史…', 'refine-history');
-      }
       separator();
       add('设置优先级…', 'priority');
       add('手动排期…', 'schedule');
-      if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path || fm.sioyek_path)) {
+      if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path)) {
       }
       add('延后 1 天', 'postpone', { days: 1 });
       add('延后 3 天', 'postpone', { days: 3 });
@@ -1046,18 +1233,30 @@ class MemoFlowPlugin extends BasePlugin {
     type.textContent = fm.type === 'source' ? '阅读' : (fm.type === 'card' ? '卡片' : '摘录');
     const hint = document.createElement('span');
     hint.className = 'mf-rb-hint';
-    const cardSchedulerLabel = this.getActiveCardScheduler?.()?.id === 'builtin-fsrs' ? '内置 FSRS' : 'Spaced Repetition';
     hint.textContent = fm.type === 'card'
-      ? `卡片由 ${cardSchedulerLabel} 评分，完成后点下一项`
+      ? '卡片由内置 FSRS 评分，完成后点下一项'
       : (fm.type === 'extract' ? '按间隔推进点「评阅并下一项」；已完全消化再点「标记完成」' : '读到这里就评阅并进入下一项');
     main.append(dot, label, sep, type, hint);
 
     if (fm.type !== 'card') {
+      const priorityDiagnostic = priorityCore.diagnosePriority(fm.priority);
       const priority = document.createElement('button');
       priority.type = 'button';
       priority.className = 'mf-rb-priority';
-      priority.textContent = `P${priorityCore.normalizePriority(fm.priority)}`;
-      priority.title = '设置优先级';
+      priority.textContent = priorityDiagnostic.valid ? `P${priorityDiagnostic.normalized}` : 'P?';
+      priority.title = priorityDiagnostic.valid ? '设置优先级' : priorityDiagnostic.message;
+      if (!priorityDiagnostic.valid) {
+        // MF-QA-07: non-blocking diagnostic; never rewrite the stored value here.
+        priority.classList.add('is-invalid');
+        this._recordPriorityDiagnostic(file, priorityDiagnostic);
+        const warning = document.createElement('span');
+        warning.className = 'mf-rb-warning';
+        warning.textContent = `priority 无效：${String(fm.priority)}（已保留原值）`;
+        warning.title = priorityDiagnostic.message;
+        main.appendChild(warning);
+      } else {
+        this._clearPriorityDiagnostic(file.path);
+      }
       priority.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -1066,7 +1265,7 @@ class MemoFlowPlugin extends BasePlugin {
       main.appendChild(priority);
     }
 
-    if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path || fm.sioyek_path)) {
+    if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path)) {
       const page = document.createElement('button');
       page.type = 'button';
       page.className = 'mf-rb-page';
@@ -1110,7 +1309,7 @@ class MemoFlowPlugin extends BasePlugin {
         button.title = title;
       };
       cardDisabled('制卡', '问答卡片不适用；请在摘录/来源中制卡');
-      cardDisabled('完成', `问答卡片由 ${cardSchedulerLabel} 评分`);
+      cardDisabled('完成', '问答卡片由内置 FSRS 评分');
     } else {
       addButton('评阅并下一项', 'grade', 'is-primary');
       if (fm.type === 'extract') addButton('标记完成', 'mark-done');
@@ -1120,7 +1319,6 @@ class MemoFlowPlugin extends BasePlugin {
       quickClozeBtn.title = '选中正文词句后原地一键生成 Cloze 填空卡（不弹窗、不离开当前笔记）';
       quickClozeBtn.addEventListener('mousedown', event => event.preventDefault());
       addButton('制卡', 'create-card');
-      if (fm.type === 'extract') addButton('精简', 'refine-extract');
       const postpone = addButton('延后');
       postpone.addEventListener('click', event => {
         event.preventDefault();
@@ -1158,7 +1356,6 @@ class MemoFlowPlugin extends BasePlugin {
       }
       this._syncReadingHeaderActions();
       this._syncPdfHeaderActions();
-      this._trackActiveTopicOpen();
     } catch (error) {
       console.error('[MemoFlow] could not sync reading surface', error);
     }
@@ -1388,9 +1585,16 @@ class MemoFlowPlugin extends BasePlugin {
     const resolvedSource = sourceFile || (view?.file ? this._findSourceForPdf(view.file)?.tfile : null);
     const captured = view ? pdfHighlight.capturePdfSelection(view) : null;
     if (captured && captured.text) {
+      // Step 3.1: PDF selections are hard-wrapped by the text layer. Clean the
+      // copied text before creating the extract and append an exact page link.
+      const pdfPath = view?.file?.path || null;
+      const cleanedText = pdfTextCleanup.appendPdfPageBacklink(
+        pdfTextCleanup.cleanPdfSelectionText(captured.text),
+        { pdfPath, page: captured.page }
+      );
       const created = await this.createTimestampExtract({
         sourceFile: resolvedSource,
-        text: captured.text,
+        text: cleanedText,
         page: captured.page,
         pdfSelection: captured.selection,
         pdfRects: pdfHighlight.serializeRects(captured.rects),
@@ -1725,578 +1929,6 @@ class MemoFlowPlugin extends BasePlugin {
     return { chapters, tocText, totalPages };
   }
 
-  _collectVaultFilesByExtensions(extensions = []) {
-    const allowed = new Set(
-      (Array.isArray(extensions) ? extensions : [extensions])
-        .map(ext => String(ext || '').replace(/^\./, '').trim().toLowerCase())
-        .filter(Boolean),
-    );
-    if (!allowed.size) return [];
-    const roots = [
-      typeof this.attachmentsFolder === 'function' ? this.attachmentsFolder() : this.settings?.paths?.attachments,
-      typeof this.sourcesFolder === 'function' ? this.sourcesFolder() : this.settings?.paths?.sources,
-    ].filter(Boolean);
-
-    const seen = new Set();
-    const collected = [];
-    const visit = node => {
-      if (!node) return;
-      if (Array.isArray(node.children)) {
-        for (const child of node.children) visit(child);
-        return;
-      }
-      if (!node.path || seen.has(node.path)) return;
-      const ext = String(node.extension || '').toLowerCase();
-      if (!allowed.has(ext)) return;
-      seen.add(node.path);
-      collected.push(node);
-    };
-
-    for (const rootPath of roots) {
-      visit(this._fileByPath(rootPath));
-    }
-    return collected.sort((a, b) => String(a.path).localeCompare(String(b.path)));
-  }
-
-  async importLocalHtml(htmlFileOverride = null) {
-    let target = htmlFileOverride;
-    if (!target) {
-      const active = this.app.workspace.getActiveFile?.();
-      const activeExt = String(active?.extension || '').toLowerCase();
-      if (active && (activeExt === 'html' || activeExt === 'htm')) {
-        target = active;
-      }
-    }
-    if (target) {
-      return this._importHtmlFile(target);
-    }
-
-    const candidates = this._collectVaultFilesByExtensions(['html', 'htm']);
-    if (!candidates.length) {
-      const attachDir = typeof this.attachmentsFolder === 'function' ? this.attachmentsFolder() : 'Attachments';
-      const sourceDir = typeof this.sourcesFolder === 'function' ? this.sourcesFolder() : 'Sources';
-      new Notice(`未找到本地 HTML 文件。请先将 .html / .htm 放入「${attachDir}」或「${sourceDir}」文件夹。`, 7000);
-      return null;
-    }
-
-    new MemoFlowFilePickerModal(this.app, {
-      files: candidates,
-      placeholder: '选择要导入为阅读来源的本地 HTML 文件…',
-      onChoose: file => { void this._importHtmlFile(file); },
-    }).open();
-    return candidates;
-  }
-
-  async _importHtmlFile(htmlFile, { open = true } = {}) {
-    if (!htmlFile) return null;
-    let rawHtml = '';
-    try {
-      rawHtml = await this.app.vault.read(htmlFile);
-    } catch (error) {
-      new Notice(`读取 HTML 文件失败：${error.message || '未知错误'}`, 7000);
-      return null;
-    }
-
-    const fallbackTitle = htmlFile.basename || htmlFile.name || '导入网页';
-    const meta = htmlImport.extractHtmlMetadata(rawHtml, fallbackTitle);
-    const converted = htmlImport.htmlToCleanMarkdown(rawHtml, { baseUrl: meta.baseUrl });
-    if (!converted.markdown) {
-      new Notice('HTML 文件中未提取到有效正文内容。', 6000);
-      return null;
-    }
-
-    const folder = typeof this.sourcesFolder === 'function'
-      ? this.sourcesFolder()
-      : (this.settings?.paths?.sources || 'Sources/Incremental Reading/Sources');
-    await this._ensureVaultFolder(folder);
-
-    const baseTitle = htmlImport.sanitizeHtmlNoteTitle(meta.title);
-    const usedNames = new Set(this._hierarchyRows().map(row => String(row.tfile?.basename || '').toLowerCase()));
-    let name = baseTitle;
-    let suffix = 1;
-    while (this._fileByPath(`${folder}/${name}.md`) || usedNames.has(name.toLowerCase())) {
-      name = `${baseTitle} ${++suffix}`;
-    }
-    const notePath = `${folder}/${name}.md`;
-
-    const priority = 50;
-    const interval = 3;
-    const fmt = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
-    const nextDate = new Date();
-    nextDate.setHours(0, 0, 0, 0);
-    nextDate.setDate(nextDate.getDate() + interval);
-
-    const content = htmlImport.buildHtmlSourceNote({
-      title: meta.title,
-      markdown: converted.markdown,
-      htmlVaultPath: htmlFile.path,
-      sourceUrl: meta.sourceUrl,
-      author: meta.author,
-      priority,
-      interval,
-      nextReview: dateCore.formatDate(nextDate, fmt),
-      dateAdded: this._todayKey(),
-      links: converted.links,
-    });
-
-    const mfCreation = typeof this._mfUs1CreateTopicFromHost === 'function'
-      ? await this._mfUs1CreateTopicFromHost({
-        requestId: `html-import:${notePath}`,
-        kind: 'source',
-        priority,
-        parentFile: null,
-        path: notePath,
-        content,
-      })
-      : { handled: false };
-
-    let created = null;
-    if (mfCreation.handled) {
-      if (mfCreation.outcome.status !== 'applied' && mfCreation.outcome.status !== 'duplicate') {
-        new Notice(`导入 HTML 失败：${(mfCreation.outcome && mfCreation.outcome.reason) || mfCreation.outcome.status || '未知错误'}`, 8000);
-        return null;
-      }
-      created = this._fileByPath(notePath);
-      if (!created) {
-        new Notice(`HTML 来源创建结果未确认：${notePath}`, 8000);
-        return null;
-      }
-    } else {
-      try {
-        created = await this.app.vault.create(notePath, content);
-      } catch (error) {
-        new Notice(`生成 HTML 来源笔记失败：${error.message || '未知错误'}`, 7000);
-        return null;
-      }
-    }
-
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
-    new Notice(`已导入离线 HTML 来源：${name}`, 6000);
-    if (open && created) {
-      try {
-        const leaf = this.app.workspace.getLeaf('tab');
-        await leaf.openFile(created);
-      } catch (error) {
-        console.error('[MemoFlow] could not open imported HTML source', error);
-      }
-    }
-    return created;
-  }
-
-  _epubFileForSource(fm) {
-    if (!fm) return null;
-    for (const raw of [fm.epub_vault_path, fm.epub_path]) {
-      if (!raw) continue;
-      const clean = sourceLocator.cleanVaultPath(raw);
-      const file = this.app.vault.getAbstractFileByPath(clean);
-      if (file instanceof TFile && String(file.extension || '').toLowerCase() === 'epub') return file;
-    }
-    return null;
-  }
-
-  _findSourceForEpub(epubFile) {
-    if (!epubFile || String(epubFile.extension || '').toLowerCase() !== 'epub') return null;
-    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
-    return this._getSourceRegistry().findSourceRowForFile(
-      epubFile,
-      rows,
-      this._sourceAdapterContext({
-        getVaultFile: path => {
-          const f = this._fileByPath(path);
-          return f instanceof TFile ? f : null;
-        },
-      }),
-    );
-  }
-
-  async openEpub() {
-    const active = this.app.workspace.getActiveFile();
-    if (active && String(active.extension || '').toLowerCase() === 'epub') {
-      const source = this._findSourceForEpub(active);
-      if (source) return this.openEpubForSource(source.tfile);
-      return this._importEpubFile(active, { open: true });
-    }
-    if (active?.extension === 'md') return this.openEpubForSource(active);
-    new Notice('请先打开 EPUB 来源笔记或对应的 .epub 文件。');
-    return null;
-  }
-
-  async openEpubForSource(sourceFile) {
-    if (!sourceFile) return null;
-    const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
-    if (!fm || fm.type !== 'source') {
-      new Notice('当前文件不是 MemoFlow 来源笔记。');
-      return null;
-    }
-    const epubFile = this._epubFileForSource(fm);
-    if (!epubFile) {
-      new Notice('未找到来源对应的 Vault 内 EPUB 文件；请检查 epub_vault_path。');
-      return null;
-    }
-    const parsedCfi = epubReader.parseEpubCfi(fm.epub_cfi);
-    const chapterIndex = parsedCfi
-      ? parsedCfi.chapterIndex
-      : Math.max(0, (Number(fm.epub_chapter) || 1) - 1);
-    const blockIndex = parsedCfi ? parsedCfi.blockIndex : 0;
-
-    let leaf = (this.app.workspace.getLeavesOfType?.(EPUB_VIEW_TYPE) || [])
-      .find(candidate => candidate?.view?.epubFile?.path === epubFile.path) || null;
-    if (!leaf) {
-      leaf = this.app.workspace.getLeaf('tab');
-      await leaf.setViewState({ type: EPUB_VIEW_TYPE, active: true });
-    }
-    if (leaf?.view?.configure) {
-      await leaf.view.configure({ sourceFile, epubFile, chapterIndex, blockIndex });
-    }
-    this.app.workspace.revealLeaf(leaf);
-    return leaf;
-  }
-
-  async importLocalEpub(epubFileOverride = null) {
-    let target = epubFileOverride;
-    if (!target) {
-      const active = this.app.workspace.getActiveFile?.();
-      if (active && String(active.extension || '').toLowerCase() === 'epub') {
-        target = active;
-      }
-    }
-    if (target) return this._importEpubFile(target);
-
-    const candidates = this._collectVaultFilesByExtensions(['epub']);
-    if (!candidates.length) {
-      const attachDir = typeof this.attachmentsFolder === 'function' ? this.attachmentsFolder() : 'Attachments';
-      const sourceDir = typeof this.sourcesFolder === 'function' ? this.sourcesFolder() : 'Sources';
-      new Notice(`未找到本地 EPUB 文件。请先将 .epub 放入「${attachDir}」或「${sourceDir}」文件夹。`, 7000);
-      return null;
-    }
-
-    new MemoFlowFilePickerModal(this.app, {
-      files: candidates,
-      placeholder: '选择要导入为阅读来源的本地 EPUB 电子书…',
-      onChoose: file => { void this._importEpubFile(file); },
-    }).open();
-    return candidates;
-  }
-
-  async _importEpubFile(epubFile, { open = true } = {}) {
-    if (!epubFile) return null;
-    let book = null;
-    try {
-      const binary = await this.app.vault.readBinary(epubFile);
-      book = await epubReader.parseEpubArchive(binary);
-    } catch (error) {
-      new Notice(`解析 EPUB 失败：${error.message || '未知错误'}`, 8000);
-      return null;
-    }
-    if (!book.chapters.length) {
-      new Notice('该 EPUB 文件没有可读取的正文章节。', 6000);
-      return null;
-    }
-
-    const folder = typeof this.sourcesFolder === 'function'
-      ? this.sourcesFolder()
-      : (this.settings?.paths?.sources || 'Sources/Incremental Reading/Sources');
-    await this._ensureVaultFolder(folder);
-
-    const rawTitle = book.title || epubFile.basename || '未命名电子书';
-    const baseTitle = htmlImport.sanitizeHtmlNoteTitle(rawTitle);
-    const usedNames = new Set(this._hierarchyRows().map(row => String(row.tfile?.basename || '').toLowerCase()));
-    let name = baseTitle;
-    let suffix = 1;
-    while (this._fileByPath(`${folder}/${name}.md`) || usedNames.has(name.toLowerCase())) {
-      name = `${baseTitle} ${++suffix}`;
-    }
-    const notePath = `${folder}/${name}.md`;
-
-    const priority = 50;
-    const interval = 3;
-    const fmt = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
-    const nextDate = new Date();
-    nextDate.setHours(0, 0, 0, 0);
-    nextDate.setDate(nextDate.getDate() + interval);
-
-    const content = epubReader.buildEpubSourceNote({
-      title: rawTitle,
-      author: book.author,
-      epubVaultPath: epubFile.path,
-      chapterCount: book.chapters.length,
-      priority,
-      interval,
-      nextReview: dateCore.formatDate(nextDate, fmt),
-      dateAdded: this._todayKey(),
-    });
-
-    const mfCreation = typeof this._mfUs1CreateTopicFromHost === 'function'
-      ? await this._mfUs1CreateTopicFromHost({
-        requestId: `epub-import:${notePath}`,
-        kind: 'source',
-        priority,
-        parentFile: null,
-        path: notePath,
-        content,
-      })
-      : { handled: false };
-
-    let created = null;
-    if (mfCreation.handled) {
-      if (mfCreation.outcome.status !== 'applied' && mfCreation.outcome.status !== 'duplicate') {
-        new Notice(`导入 EPUB 失败：${(mfCreation.outcome && mfCreation.outcome.reason) || mfCreation.outcome.status || '未知错误'}`, 8000);
-        return null;
-      }
-      created = this._fileByPath(notePath);
-    } else {
-      try {
-        created = await this.app.vault.create(notePath, content);
-      } catch (error) {
-        new Notice(`创建 EPUB 来源笔记失败：${error.message || '未知错误'}`, 7000);
-        return null;
-      }
-    }
-
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
-    new Notice(`已导入 EPUB 来源：${name}（共 ${book.chapters.length} 章）`, 6000);
-    if (open && created) {
-      await this.openEpubForSource(created);
-    }
-    return created;
-  }
-
-  _scheduleEpubReadPointSave(sourceFile, { chapterIndex, cfi } = {}, delayMs = 800) {
-    if (!sourceFile) return;
-    if (!this._epubPageSaveTimers) this._epubPageSaveTimers = new Map();
-    const key = sourceFile.path;
-    if (this._epubPageSaveTimers.has(key)) {
-      if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
-        window.clearTimeout(this._epubPageSaveTimers.get(key));
-      }
-      this._epubPageSaveTimers.delete(key);
-    }
-    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
-      void this._persistEpubReadPoint(sourceFile, { chapterIndex, cfi });
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      this._epubPageSaveTimers.delete(key);
-      void this._persistEpubReadPoint(sourceFile, { chapterIndex, cfi });
-    }, delayMs);
-    this._epubPageSaveTimers.set(key, timer);
-  }
-
-  async _persistEpubReadPoint(sourceFile, { chapterIndex, cfi } = {}) {
-    if (!sourceFile) return false;
-    const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
-    if (!fm || fm.type !== 'source') return false;
-    const nextChapter = Math.max(1, (Number(chapterIndex) || 0) + 1);
-    const nextCfi = cfi || epubReader.formatEpubCfi(chapterIndex, 0);
-    if (Number(fm.epub_chapter) === nextChapter && String(fm.epub_cfi || '') === nextCfi) {
-      return false;
-    }
-    try {
-      await this.app.fileManager.processFrontMatter(sourceFile, fmw => {
-        fmw.epub_chapter = nextChapter;
-        fmw.epub_cfi = nextCfi;
-      });
-      fm.epub_chapter = nextChapter;
-      fm.epub_cfi = nextCfi;
-      return true;
-    } catch (error) {
-      console.error('[MemoFlow] could not auto-save EPUB progress', error);
-      return false;
-    }
-  }
-
-  async _extractFromEpubView({ sourceFile, epubFile, text, chapterIndex = 0, chapterTitle = '', cfi = null } = {}) {
-    if (!sourceFile || !text) return null;
-    const epubPath = epubFile?.path || null;
-    const label = chapterTitle || `第 ${chapterIndex + 1} 章`;
-    const citation = epubPath
-      ? `[[${epubPath}|${sourceFile.basename} · ${label}]]`
-      : `[[${sourceFile.basename}|${sourceFile.basename} · ${label}]]`;
-    const created = await this.createTimestampExtract({
-      sourceFile,
-      text,
-      epubPath,
-      epubChapter: chapterIndex + 1,
-      epubCfi: cfi || epubReader.formatEpubCfi(chapterIndex, 0),
-      epubQuote: text,
-      citationOverride: citation,
-      fromSelection: false,
-      open: false,
-    });
-    if (created) this._promptOpenExtract(created);
-    return created;
-  }
-
-  async splitEpubChapters(sourceFile, book) {
-    if (!sourceFile || !book || !Array.isArray(book.chapters) || !book.chapters.length) {
-      return { created: 0, failed: 0, skipped: 0, failures: [] };
-    }
-    const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
-    if (!fm || fm.type !== 'source') {
-      new Notice('只能对 EPUB 来源笔记执行目录拆章。', 6000);
-      return null;
-    }
-    const unified = typeof this._mfUs1EffectiveMode === 'function' && this._mfUs1EffectiveMode() === 'unified';
-    if (unified && (typeof fm.mf_id !== 'string' || !fm.mf_id)) {
-      new Notice('Unified：该 EPUB 来源尚未迁移（缺少 mf_id），请先执行迁移。', 9000);
-      return null;
-    }
-
-    const parentTitle = sourceFile.basename;
-    const priority = Math.min(100, Math.max(1, Number(fm.priority) || 50));
-    const baseInterval = Math.max(1, Math.ceil(priority * 0.15));
-    const epubVaultPath = fm.epub_vault_path || fm.epub_path || '';
-    const dateAdded = fm.date_added || this._todayKey();
-    const fmt = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
-    const folder = typeof this.sourcesFolder === 'function'
-      ? this.sourcesFolder()
-      : (this.settings?.paths?.sources || 'Sources/Incremental Reading/Sources');
-    await this._ensureVaultFolder(folder);
-
-    let created = 0;
-    const skipped = [];
-    const failures = [];
-    const links = [];
-
-    for (let i = 0; i < book.chapters.length; i++) {
-      const ch = book.chapters[i];
-      const num = String(i + 1).padStart(2, '0');
-      const safeTitle = pdfToc.sanitizeChapterFilename(ch.title) || `Chapter ${i + 1}`;
-      const name = pdfToc.sanitizeChapterFilename(`${parentTitle} - Ch${num} ${safeTitle}`) || `${parentTitle} - Ch${num}`;
-      const chapterPath = `${folder}/${name}.md`;
-      const requestId = `split-epub:${sourceFile.path}:${i + 1}:${ch.title}`;
-
-      if (this._fileByPath(chapterPath)) {
-        skipped.push(name);
-        links.push(`- [[${name}]]`);
-        continue;
-      }
-
-      const nextDate = new Date();
-      nextDate.setHours(0, 0, 0, 0);
-      nextDate.setDate(nextDate.getDate() + baseInterval + i);
-      const content = epubReader.buildEpubSourceNote({
-        title: book.title,
-        author: book.author,
-        epubVaultPath,
-        chapterCount: book.chapters.length,
-        priority,
-        interval: baseInterval + i,
-        nextReview: dateCore.formatDate(nextDate, fmt),
-        dateAdded,
-        chapterIndex: i,
-        chapterTitle: ch.title,
-        parentTitle,
-        aFactor: 1.5,
-      });
-
-      const outcome = await this._mfUs1CreateSplitNote({
-        path: chapterPath,
-        content: `${content}\n<!-- mf-split:${requestId} -->\n`,
-        kind: 'source',
-        priority,
-        parentFile: sourceFile,
-        requestId,
-      });
-      if (outcome.status === 'applied' || outcome.status === 'duplicate' || outcome.status === 'created') {
-        created += 1;
-        links.push(`- [[${name}]]`);
-      } else {
-        failures.push(`${ch.title}:${outcome.status}`);
-      }
-    }
-
-    if (failures.length) {
-      new Notice(`EPUB 拆章部分失败 ${created}/${book.chapters.length}：${failures.slice(0, 3).join('；')}`, 12000);
-      return { created, failed: failures.length, skipped: skipped.length, failures };
-    }
-    if (links.length && typeof this.app.vault.process === 'function') {
-      await this.app.vault.process(sourceFile, cur => {
-        if (cur.includes('## Chapters')) return cur;
-        return `${String(cur).trimEnd()}\n\n## Chapters\n\n${links.join('\n')}\n`;
-      });
-    }
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
-    new Notice(`已按 EPUB 目录拆出 ${created} 个章节${skipped.length ? `（跳过 ${skipped.length} 章）` : ''}。`, 8000);
-    return { created, failed: 0, skipped: skipped.length, failures: [] };
-  }
-
-  _trackActiveTopicOpen() {
-    try {
-      const active = this.app.workspace.getActiveFile?.();
-      if (!active || active.extension !== 'md') return;
-      const fm = this.app.metadataCache.getFileCache(active)?.frontmatter;
-      if (!fm || (fm.type !== 'source' && fm.type !== 'extract')) return;
-      if (this._activeTopicSession?.path === active.path) return;
-      this._activeTopicSession = {
-        path: active.path,
-        kind: fm.type,
-        startedAt: Date.now(),
-      };
-    } catch { /* ignore tracking failure */ }
-  }
-
-  _recordActiveTopicDuration(file, fm, nowMs = Date.now()) {
-    if (!file || !fm || (fm.type !== 'source' && fm.type !== 'extract')) return false;
-    const session = this._activeTopicSession;
-    if (!session || session.path !== file.path) return false;
-    const elapsedSec = Math.round((nowMs - session.startedAt) / 1000);
-    this._activeTopicSession = null;
-    const nextStats = durationCalibration.recordTopicDuration(this.settings?.calibration, {
-      kind: fm.type,
-      seconds: elapsedSec,
-    });
-    if (!this.settings) this.settings = {};
-    this.settings.calibration = nextStats;
-    if (typeof this.saveSettings === 'function') {
-      Promise.resolve(this.saveSettings()).catch(() => {});
-    }
-    return true;
-  }
-
-  showCalibrationReport() {
-    const budget = Number(
-      this.settings?.queueConfig?.dailyBudgetMinutes
-      ?? this.settings?.queueBudgetMinutes
-      ?? 30,
-    ) || 30;
-    const summary = durationCalibration.computeCalibrationSummary(this.settings?.calibration, {
-      currentDailyBudget: budget,
-    });
-    new Notice(summary.summaryText, 12000);
-    return summary;
-  }
-
-  async startNeuralReview(seedFileOverride = null) {
-    const seed = seedFileOverride || this.app.workspace.getActiveFile?.();
-    if (!seed || seed.extension !== 'md') {
-      new Notice('请先打开一篇来源、摘录或卡片笔记作为联想复习起点。', 6000);
-      return null;
-    }
-    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
-    const resolvedLinks = this.app.metadataCache?.resolvedLinks || {};
-    const today = typeof this._mfUs1IsoTodayFrom === 'function'
-      ? this._mfUs1IsoTodayFrom(this._todayKey())
-      : this._todayKey();
-    const plan = neuralReview.planNeuralReviewQueue({
-      seedPath: seed.path,
-      rows,
-      resolvedLinks,
-      maxItems: 15,
-      maxDepth: 3,
-      today,
-    });
-    if (!plan.items.length) {
-      new Notice(`未找到与「${seed.basename}」关联的其他学习项（可通过双链、父子来源或共同标签建立关联）。`, 7000);
-      return null;
-    }
-    await this.buildSubsetSession(plan.items.map(item => item.path), {
-      openFirst: true,
-      label: `联想复习 · ${seed.basename}`,
-    });
-    return plan;
-  }
-
   async startConceptStudy(conceptFileOverride = null) {
     const active = conceptFileOverride || this.app.workspace.getActiveFile?.();
     if (!active || active.extension !== 'md') {
@@ -2328,58 +1960,6 @@ class MemoFlowPlugin extends BasePlugin {
       label: `Concept · ${conceptFile.basename}`,
     });
     return paths;
-  }
-
-  async openSpreadPriorityDialog(rootFileOverride = null) {
-    const rootFile = rootFileOverride || this.app.workspace.getActiveFile?.();
-    if (!rootFile || rootFile.extension !== 'md') {
-      new Notice('请先打开一个分类、来源或摘录笔记作为重分布根节点。', 6000);
-      return null;
-    }
-    const fm = this.app.metadataCache.getFileCache(rootFile)?.frontmatter;
-    if (!fm || !['category', 'source', 'extract'].includes(fm.type)) {
-      new Notice('只能对分类、来源或摘录分支执行优先级重分布。', 6000);
-      return null;
-    }
-    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
-    const items = batchOps.collectSubtreeTopics({
-      rootFile,
-      rows,
-      includeRoot: fm.type !== 'category',
-    });
-    if (!items.length) {
-      new Notice(`分支「${rootFile.basename}」下没有可调整优先级的活跃阅读主题。`, 6000);
-      return null;
-    }
-    new SpreadPriorityModal(this.app, {
-      rootTitle: rootFile.basename,
-      items,
-      onConfirm: plan => this._applyPrioritySpreadPlan(plan),
-    }).open();
-    return items;
-  }
-
-  async _applyPrioritySpreadPlan(plan = []) {
-    const changed = (Array.isArray(plan) ? plan : []).filter(entry => entry && entry.changed);
-    let applied = 0;
-    let failed = 0;
-    for (const entry of changed) {
-      const file = this._fileByPath(entry.path);
-      if (!file) { failed += 1; continue; }
-      try {
-        const outcome = await this.setPriorityFile(file, entry.toPriority, { quiet: true });
-        if (!outcome || outcome.status === 'applied' || outcome.status === 'duplicate' || outcome.status === 'legacy') {
-          applied += 1;
-        } else {
-          failed += 1;
-        }
-      } catch {
-        failed += 1;
-      }
-    }
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
-    new Notice(`分支优先级重分布完成：已更新 ${applied} 项${failed ? `，失败 ${failed} 项` : ''}。`, 7000);
-    return { applied, failed };
   }
 
   _migrationBackupDir() {
@@ -2454,7 +2034,7 @@ class MemoFlowPlugin extends BasePlugin {
     const priority = Math.min(100, Math.max(1, Number(fm.priority) || 50));
     const baseInterval = Math.max(1, Math.ceil(priority * 0.15));
     const sourceType = fm.source_type || 'pdf';
-    const pdfPath = fm.pdf_path || fm.sioyek_path || null;
+    const pdfPath = fm.pdf_path || null;
     const pdfVaultPath = fm.pdf_vault_path || null;
     const dateAdded = fm.date_added || this._todayKey();
     const fmt = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
@@ -2666,10 +2246,6 @@ class MemoFlowPlugin extends BasePlugin {
     await this._openReviewView('learn', session.paths.slice());
   }
 
-  isBuiltInFsrsEnabled() {
-    return this.getCardSchedulerRegistry().getActiveId() === 'builtin-fsrs';
-  }
-
   _fsrsConfig() {
     const retention = Number(this.settings?.cards?.desired_retention);
     const threshold = Number(this.settings?.cards?.leech_threshold);
@@ -2783,7 +2359,7 @@ class MemoFlowPlugin extends BasePlugin {
   async openCardSourceNote(cardFile) {
     if (!cardFile) return null;
     const fm = this.app.metadataCache.getFileCache(cardFile)?.frontmatter;
-    const targetName = treeCore.linkTargetName(fm?.source);
+    const targetName = hierarchy.linkTargetName(fm?.source);
     if (!targetName) {
       new Notice('该卡片没有关联的父摘录或来源笔记。', 5000);
       return null;
@@ -2799,14 +2375,6 @@ class MemoFlowPlugin extends BasePlugin {
     const leaf = this.app.workspace.getLeaf('tab');
     await leaf.openFile(dest);
     return dest;
-  }
-
-  async importSrProgressToFsrs() {
-    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
-    const result = await scheduler.migrateFromLegacy();
-    const upgradedNote = result.upgradedKeys > 0 ? `，升级稳定键 ${result.upgradedKeys} 条` : '';
-    new Notice(`SR 进度导入完成：扫描 ${result.scannedNotes} 篇卡片笔记，新导入 ${result.totalImported} 张子卡进度${upgradedNote}（未修改原笔记）。`, 8000);
-    return { scannedNotes: result.scannedNotes, totalImported: result.totalImported, upgradedKeys: result.upgradedKeys };
   }
 
   async openLeechReview() {
@@ -3124,12 +2692,7 @@ class MemoFlowPlugin extends BasePlugin {
     });
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
     const preview = built.selected.length > 24 ? `${built.selected.slice(0, 24)}…` : built.selected;
-    const activeScheduler = this.getActiveCardScheduler();
-    const cardSuffix = activeScheduler?.isReady()
-      ? ''
-      : (activeScheduler?.id === 'spaced-repetition'
-        ? '（启用 Spaced Repetition 或切换为内置 FSRS 后才能复习）'
-        : '（闪卡调度引擎未就绪）');
+    const cardSuffix = this.getActiveCardScheduler()?.isReady() ? '' : '（闪卡调度引擎未就绪）';
     new Notice(`已生成挖空卡：${created.name} · [${preview}]${cardSuffix}`, 6000);
     return created;
   }
@@ -3159,14 +2722,8 @@ class MemoFlowPlugin extends BasePlugin {
           question: value.question,
           answer: value.answer,
         });
-        const activeScheduler = this.getActiveCardScheduler();
-        const cardReady = Boolean(activeScheduler && activeScheduler.isReady());
-        const suffix = cardReady
-          ? ''
-          : (activeScheduler?.id === 'spaced-repetition'
-            ? '（启用 Spaced Repetition 或切换为内置 FSRS 后才能复习）'
-            : '（闪卡调度引擎未就绪）');
-        new Notice(`卡片已创建：${created.name}${suffix}`, 6000);
+        const cardReady = Boolean(this.getActiveCardScheduler()?.isReady());
+        new Notice(`卡片已创建：${created.name}${cardReady ? '' : '（闪卡调度引擎未就绪）'}`, 6000);
         if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
         const leaf = this.app.workspace.getLeaf('tab');
         await leaf.openFile(created.file);
@@ -3202,7 +2759,7 @@ class MemoFlowPlugin extends BasePlugin {
     if (seen.has(file.path)) return null;
     const nextSeen = new Set(seen);
     nextSeen.add(file.path);
-    const name = treeCore.linkTargetName(fm.source) || treeCore.linkTargetName(fm.parent);
+    const name = hierarchy.linkTargetName(fm.source) || hierarchy.linkTargetName(fm.parent);
     if (!name) return null;
     const matches = this._hierarchyRows().filter(row => row.tfile.basename.toLowerCase() === name.toLowerCase());
     if (matches.length !== 1) return null;
@@ -3259,120 +2816,6 @@ class MemoFlowPlugin extends BasePlugin {
     return null;
   }
 
-  _getRefineStore() {
-    if (!this._refineStore) {
-      this._refineStore = new RefineHistoryStore({ adapter: this.app.vault.adapter });
-    }
-    return this._refineStore;
-  }
-
-  async openRefineHistory() {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    const file = view?.file || this.app.workspace.getActiveFile();
-    if (!file || file.extension !== 'md') {
-      new Notice('请先打开一个 Markdown 摘录。');
-      return;
-    }
-    try {
-      const disk = await this.app.vault.read(file);
-      const currentContent = view?.editor?.getValue?.() ?? disk;
-      const currentDirty = view?.editor ? currentContent !== disk : false;
-      let model = null;
-      let error = null;
-      try {
-        const detailed = await this._getRefineStore().listEntriesDetailed(file.path);
-        let trust = null;
-        try {
-          await assertCurrentTrustedState({
-            entries: detailed.entries,
-            notePath: file.path,
-            currentContent,
-            editorContent: view?.editor ? currentContent : null,
-          });
-          trust = { ok: true };
-        } catch (trustError) {
-          trust = { ok: false, code: trustError.code || 'UNTRUSTED', message: trustError.message || '当前正文不在可信历史链上' };
-        }
-        model = buildHistoryView({
-          entries: detailed.entries,
-          currentContent,
-          currentPath: file.path,
-          currentDirty,
-          errors: detailed.errors,
-          orphanPaths: detailed.orphanPaths,
-          trust,
-        });
-      } catch (readError) {
-        error = readError;
-        model = buildHistoryView({
-          entries: [],
-          currentContent,
-          currentPath: file.path,
-          currentDirty,
-        });
-      }
-      let modal = null;
-      modal = new RefineHistoryModal(this.app, {
-        path: file.path,
-        model,
-        error,
-        onRestore: target => this._restoreHistoryTarget(target, modal),
-      });
-      modal.open();
-    } catch (error) {
-      new Notice(`无法打开精简历史：${error.message || '未知错误'}。笔记未修改。`, 8000);
-    }
-  }
-
-  async _restoreHistoryTarget(target, modal) {
-    if (!target) return null;
-    const result = await this._getRefineController().restoreVersion({
-      targetOperationId: target.operationId,
-      targetSide: target.side,
-    });
-    if (result && result.operationId) {
-      modal?.close?.();
-      await this.openRefineHistory();
-    }
-    return result;
-  }
-
-  _getRefineController() {
-    if (!this._refineController) {
-      this._refineStore = this._getRefineStore();
-      this._refineController = new RefineEditorController({
-        app: this.app,
-        store: this._refineStore,
-        settings: this.settings,
-        notice: (message, duration) => new Notice(message, duration),
-        getActiveView: () => this.app.workspace.getActiveViewOfType(MarkdownView),
-        promptPreview: options => new Promise(resolve => {
-          new RefinePreviewModal(this.app, options).open().then(resolve);
-        }),
-        promptRestore: options => new Promise(resolve => {
-          const current = String(options.currentBody || '').slice(0, 500);
-          const restored = String(options.restoredBody || '').slice(0, 500);
-          new ConfirmActionModal(this.app, {
-            title: '恢复上次精简？',
-            body: `当前正文：\n${current}\n\n将恢复为：\n${restored}\n\nFrontmatter、parent/source 和调度数据不会修改。`,
-            confirmText: '恢复',
-            onConfirm: () => resolve(true),
-            onCancel: () => resolve(false),
-          }).open();
-        }),
-        promptVersionRestore: options => new Promise(resolve => {
-          new RefineRestoreModal(this.app, {
-            ...options,
-            targetCreatedAt: options.targetCreatedAt ? formatTime(options.targetCreatedAt) : '',
-            onConfirm: () => resolve(true),
-            onCancel: () => resolve(false),
-          }).open();
-        }),
-      });
-    }
-    return this._refineController;
-  }
-
   _selectionOrClipboard(fromSelection) {
     if (fromSelection) {
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -3405,7 +2848,7 @@ class MemoFlowPlugin extends BasePlugin {
     return this._createTimestampExtractLegacy(options);
   }
 
-  async _createTimestampExtractLegacy({ fromSelection = true, text = null, sourceFile = null, page = null, pageFallback = null, pdfSelection = null, pdfRects = null, epubPath = null, epubChapter = null, epubCfi = null, epubQuote = null, citationOverride = null, open = true } = {}) {
+  async _createTimestampExtractLegacy({ fromSelection = true, text = null, sourceFile = null, page = null, pageFallback = null, pdfSelection = null, pdfRects = null, citationOverride = null, open = true } = {}) {
     const active = this.app.workspace.getActiveFile();
     const context = this._resolveExtractContext({ active, sourceFile });
     if (!context) {
@@ -3478,7 +2921,7 @@ class MemoFlowPlugin extends BasePlugin {
     const nextDate = new Date();
     nextDate.setHours(0, 0, 0, 0);
     nextDate.setDate(nextDate.getDate() + interval);
-    const content = extractCore.buildExtractContent({
+    let content = extractCore.buildExtractContent({
       sourceTitle: root.file.basename,
       parentTitle,
       body,
@@ -3489,11 +2932,20 @@ class MemoFlowPlugin extends BasePlugin {
       page: resolvedPage,
       pdfSelection: resolvedSelection,
       pdfRects: pdfRects || null,
-      epubPath: epubPath || null,
-      epubChapter: epubChapter != null ? epubChapter : null,
-      epubCfi: epubCfi || null,
-      epubQuote: epubQuote || null,
       citation,
+    });
+    content = await this._applyMarkdownTemplate('extract', content, {
+      title: name,
+      filename: name,
+      date: this._todayKey(),
+      time: this._templateTimeString ? this._templateTimeString() : '',
+      type: 'extract',
+      content: extractCore.cleanExtractBody(body),
+      source: root.file.basename,
+      parent: parentTitle || '',
+      page: resolvedPage || '',
+      priority,
+      interval,
     });
 
     // MF-US-1 creation gateway: the creation parent is the DIRECT active

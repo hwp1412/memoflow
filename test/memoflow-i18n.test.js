@@ -10,10 +10,6 @@ const BASE_COMMANDS = [
   'end-session',
   'extract-selection',
   'flashcard-clipboard',
-  'capture-more',
-  'current-actions',
-  'open-toolkit-view',
-  'advanced-tools',
 ];
 
 const hasChinese = value => /[\u4e00-\u9fff]/.test(String(value || ''));
@@ -27,9 +23,9 @@ test('every base command receives a non-empty Chinese name', () => {
 
 test('top-level action menus are fully translated and aligned with callbacks', () => {
   assert.equal(MENU_LABELS.capture.length, 6);
-  assert.equal(MENU_LABELS.current.length, 12);
-  assert.equal(MENU_LABELS.toolkit.length, 6);
-  assert.equal(MENU_LABELS.advanced.length, 10);
+  assert.equal(MENU_LABELS.current.length, 11);
+  assert.equal(MENU_LABELS.toolkit.length, 4);
+  assert.equal(MENU_LABELS.advanced.length, 8);
   for (const key of ['captureTitle', 'currentTitle', 'toolkitTitle', 'advancedTitle']) {
     assert.ok(hasChinese(MENU_LABELS[key]), `menu title is not Chinese: ${key}`);
   }

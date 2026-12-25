@@ -18,11 +18,11 @@ test('extract open confirmation does not shadow Modal.onOpen', () => {
   assert.doesNotMatch(modal, /this\.onOpen\s*=\s*onOpenFile/);
 });
 
-test('card review has an explicit SR failure fallback', () => {
+test('card review uses the built-in FSRS view without the external SR plugin', () => {
   const review = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'review-view.js'), 'utf8');
-  assert.match(review, /Spaced Repetition 未能启动/);
-  assert.match(review, /reviewCardsInNote\(file\)/);
-  assert.match(review, /attempt < 40/);
+  assert.match(review, /_renderFsrsCard/);
+  assert.match(review, /getDueSubCardsForFile/);
+  assert.doesNotMatch(review, /Spaced Repetition/);
 });
 
 test('destructive reading actions ask for confirmation', () => {

@@ -135,6 +135,17 @@ function describeOutcome(kind, outcome) {
     };
   }
   if (status === 'conflict') {
+    if (outcome.reason === 'E_TOPIC_NOT_ACTIVE') {
+      // MF-QA-08: a non-active topic is a state rejection, not an external edit.
+      return {
+        status,
+        message: '写入被拒绝（E_TOPIC_NOT_ACTIVE）：笔记当前不是 active 状态（如 inbox / pending），此调度写入未执行。仅修改优先级不受影响。',
+        reason: outcome.reason || null,
+        writesPerformed: false,
+        confirmed: false,
+        outcome,
+      };
+    }
     return {
       status,
       message: `写入被拒绝（${outcome.reason || 'E_CONFLICT'}）：笔记可能已被外部修改，请刷新后重试。`,

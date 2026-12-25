@@ -74,22 +74,6 @@ test('card-parser parses basic, reverse, numbered C1/C2/C3 cloze, and plain cloz
   assert.equal(plain[0].back, '海绵式思维是**被动**吸收。');
 });
 
-test('sr-compat imports SR comments non-destructively and idempotently', () => {
-  const content = '---\ntype: card\n---\n{{c1::A}} 和 {{c2::B}}\n<!--SR:!2026-12-30,14,250!2027-01-05,21,270-->';
-  const subCards = fsrs.parser.parseCardNote(content);
-  const first = fsrs.srCompat.seedFsrsStoreFromNote({ filePath: 'Cards/C1.md', content, subCards, store: {} });
-  assert.equal(first.imported, 2);
-  assert.equal(first.store['Cards/C1.md#cloze-1'].due, '2026-12-30');
-  assert.equal(first.store['Cards/C1.md#cloze-1'].scheduledDays, 14);
-  assert.equal(first.store['Cards/C1.md#cloze-2'].due, '2027-01-05');
-
-  // Re-seeding never overwrites existing FSRS entries
-  first.store['Cards/C1.md#cloze-1'].reps = 99;
-  const second = fsrs.srCompat.seedFsrsStoreFromNote({ filePath: 'Cards/C1.md', content, subCards, store: first.store });
-  assert.equal(second.imported, 0);
-  assert.equal(second.store['Cards/C1.md#cloze-1'].reps, 99);
-});
-
 test('leech collector returns active cards meeting threshold sorted by lapses descending', () => {
   const rows = [
     { tfile: { path: 'Cards/A.md', basename: 'A' }, fm: { type: 'card', source: '[[Extract 1]]', status: 'active' } },
@@ -111,8 +95,8 @@ test('leech collector returns active cards meeting threshold sorted by lapses de
   ]);
 });
 
-test('src/main.js and buildModel run built-in FSRS without requiring third-party SR plugin', async () => {
-  assert.match(SRC_MAIN, /id: 'memoflow-import-sr-fsrs'/);
+test('src/main.js and buildModel run built-in FSRS as the only card engine', async () => {
+  assert.equal(SRC_MAIN.includes('memoflow-import-sr-fsrs'), false);
   assert.match(SRC_MAIN, /id: 'memoflow-review-leeches'/);
   assert.match(REVIEW_CSS, /\.mf-rv-leech-banner/);
 
@@ -160,7 +144,6 @@ test('src/main.js and buildModel run built-in FSRS without requiring third-party
       spaced_repetition: { multilineCardSeparator: '?', multilineReversedCardSeparator: '??' },
       fsrs_store: {},
     };
-    plugin.isSpacedRepetitionReady = () => false; // NO SR plugin installed!
     plugin.getIRRows = () => rows;
     plugin.buildTreeIndex = () => ({ pages: [], byName: new Map(), childrenOf: new Map(), roots: [], duplicates: new Set() });
     plugin.saveSettings = async () => {};
@@ -175,12 +158,12 @@ test('src/main.js and buildModel run built-in FSRS without requiring third-party
       },
     };
 
-    assert.equal(plugin.isBuiltInFsrsEnabled(), true);
 
-    // Import SR progress non-destructively
-    const imported = await plugin.importSrProgressToFsrs();
-    assert.equal(imported.totalImported, 1);
-    assert.equal(plugin.settings.fsrs_store['Cards/C1.md#basic-0'].due, '2026-12-20');
+    // Seed a review state through the built-in store (the SR-comment importer is retired).
+    plugin.settings.fsrs_store['Cards/C1.md#basic-0'] = {
+      state: 'review', due: '2026-12-20', stability: 5, difficulty: 5,
+      elapsedDays: 4, scheduledDays: 4, reps: 2, lapses: 1, lastReview: '2026-12-16',
+    };
 
     // buildModel reports cardsDue = 1 even with no SR plugin installed
     const model = await buildModel({ plugin, today: new Date(2026, 11, 24) });
@@ -199,12 +182,6 @@ test('src/main.js and buildModel run built-in FSRS without requiring third-party
     assert.equal(leeches.length, 1);
     await plugin.openCardSourceNote(cardFile);
     assert.deepEqual(openedNotes, ['Extracts/E1.md']);
-
-    // Switching back to SR compatibility restores legacy SR guard
-    plugin.settings.cards.engine = 'sr';
-    assert.equal(plugin.isBuiltInFsrsEnabled(), false);
-    assert.equal(await plugin.openCardReview(), undefined);
-    assert.ok(notices.some(m => m.includes('需要先安装并启用 Spaced Repetition')));
   } finally {
     Module._load = origLoad;
     delete require.cache[mainPath];

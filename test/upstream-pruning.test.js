@@ -22,9 +22,9 @@ test('superseded upstream views, English settings tab, and legacy PDF iframe vie
   ]) {
     assert.equal(BASE_MAIN.includes(symbol), false, `legacy upstream symbol should be removed: ${symbol}`);
   }
-  assert.match(BASE_MAIN, /const TREE_ICONS = /);
+  assert.equal(BASE_MAIN.includes('const TREE_ICONS = '), false);
+  assert.equal(BASE_MAIN.includes('class KnowledgeTreeView'), false);
   assert.match(BASE_MAIN, /class IRQueueView extends ItemView/);
-  assert.match(BASE_MAIN, /class KnowledgeTreeView extends ItemView/);
 });
 
 test('src/main.js directly registers MemoFlowSettingTab, dashboard view, guide modal, and native PDF opener', () => {

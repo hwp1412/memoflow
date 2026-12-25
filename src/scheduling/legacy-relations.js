@@ -126,7 +126,7 @@ function resolveRelations(entries) {
     }
 
     // Legacy effective parent: explicit `parent`, then `source` fallback
-    // (mirrors tree-core.effectiveParent).
+    // (mirrors hierarchy.effectiveParent).
     const link = normalizeLinkValue(raw.parent) || normalizeLinkValue(raw.source);
     result.link = link;
     if (!link) {

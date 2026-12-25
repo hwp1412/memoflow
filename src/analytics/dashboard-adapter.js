@@ -48,11 +48,7 @@ function resolveTodayIso(todayInput) {
   return dateCore.formatDate(date, 'YYYY-MM-DD');
 }
 
-function activeCardSchedulerLabel(settings) {
-  const engine = settings?.cards?.engine;
-  if (engine === 'sr' || engine === 'spaced-repetition') {
-    return 'Spaced Repetition';
-  }
+function activeCardSchedulerLabel() {
   return '内置 FSRS';
 }
 

@@ -183,7 +183,7 @@ test('1,000 cards: zero .slice(0, 500) truncation across Dashboard, Mixed Queue,
   assert.equal(getMetrics().totalReads, 1, 'only the single modified file should be re-read');
 });
 
-test('5,000 cards: exact due count with zero truncation in Built-in FSRS and 1,000 cards in SR mode', async () => {
+test('5,000 cards: exact due count with zero truncation in built-in FSRS', async () => {
   const large = buildLargePlugin({ totalCards: 5000, dueCount: 3250, engine: 'fsrs', asyncDelay: false });
   const model = await buildModel({ plugin: large.plugin, today: TODAY });
   assert.equal(model.counts.cardsDue, 3250);
@@ -194,12 +194,6 @@ test('5,000 cards: exact due count with zero truncation in Built-in FSRS and 1,0
   await large.plugin.openCardReview();
   assert.equal(large.openedViews[0].paths.length, 3250);
 
-  // Also verify SR compatibility mode handles >500 cards without truncation
-  const srLarge = buildLargePlugin({ totalCards: 1000, dueCount: 750, engine: 'sr', srInstalled: true, asyncDelay: false });
-  const srModel = await buildModel({ plugin: srLarge.plugin, today: TODAY });
-  assert.equal(srModel.counts.cardsDue, 750);
-  await srLarge.plugin.openCardReview();
-  assert.equal(srLarge.openedViews[0].paths.length, 750);
 });
 
 test('Static audit: no business-level .slice(0, 500) card truncation remains', () => {
@@ -207,7 +201,6 @@ test('Static audit: no business-level .slice(0, 500) card truncation remains', (
     'src/data/model.js',
     'src/cards/due-scanner.js',
     'src/cards/builtin-fsrs-scheduler.js',
-    'src/cards/sr-scheduler.js',
     'src/cards/registry.js',
     'src/views/review-view.js',
     'src/views/settings-tab.js',

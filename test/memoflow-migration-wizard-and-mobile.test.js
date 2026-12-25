@@ -120,14 +120,14 @@ test('mobile helpers and responsive CSS rules cover narrow screens and touch tar
   assert.ok(mobile.formatMobilePdfTip({ hasExternalPath: true }).includes('pdf_vault_path'));
 
   assert.match(READING_CSS, /@media \(pointer: coarse\)/);
-  assert.match(READING_CSS, /\.mf-epub-select\s*\{[\s\S]*flex:\s*1 1 160px/);
   assert.match(REVIEW_CSS, /\.mf-rv-grade button\s*\{[\s\S]*min-height:\s*56px/);
   assert.match(REVIEW_CSS, /\.mf-rv-leech-banner\s*\{[\s\S]*flex-direction:\s*column/);
   assert.match(REVIEW_CSS, /\.mf-rv-btn\s*\{[\s\S]*min-height:\s*40px/);
 });
 
 test('src/main.js wires MigrationWizard preview, backup, execute, and rollback round-trip', async () => {
-  assert.match(SRC_MAIN, /id: 'memoflow-migration-wizard'/);
+  assert.equal(SRC_MAIN.includes("id: 'memoflow-migration-wizard'"), false);
+  assert.match(SRC_MAIN, /async openMigrationWizard\(/);
   assert.match(SETTINGS_SRC, /打开迁移向导/);
 
   const stubObsidian = {

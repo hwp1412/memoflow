@@ -308,6 +308,36 @@ function attachSuperMemoWiring(plugin) {
     return { ok: true, applied: true, plan, writeResult };
   };
 
+  // Step 3.5: inverse of ignoreTopicOrExtract. Uses mf_ignored_prev_status to
+  // restore the pre-ignore status and removes every ignore marker via the
+  // existing pure planner (planRestoreIgnored).
+  plugin.restoreIgnoredExtract = async ({ file = null, restoreStatus = null, restoreIdealDue = null } = {}) => {
+    let targetFile = file || plugin.app?.workspace?.getActiveFile?.() || null;
+    if (!targetFile) return { ok: false, code: 'E_NO_ACTIVE_FILE', message: '没有当前活动笔记。' };
+    let fm = plugin.app?.metadataCache?.getFileCache?.(targetFile)?.frontmatter || {};
+    if (!bridge.ignoreAction.isIgnoredExtract(fm)) {
+      const rows = typeof plugin.getIRRows === 'function' ? plugin.getIRRows() : [];
+      const ignored = rows.filter(row => bridge.ignoreAction.isIgnoredExtract(row?.fm));
+      if (ignored.length === 1) {
+        targetFile = ignored[0].tfile;
+        fm = ignored[0].fm;
+      } else if (ignored.length > 1) {
+        return { ok: false, code: 'E_MULTIPLE_IGNORED', message: `有 ${ignored.length} 条已忽略摘录；请先打开要恢复的笔记，再运行本命令。` };
+      } else {
+        return { ok: false, code: 'E_NOT_IGNORED', message: '当前条目并非忽略状态，无法执行恢复。' };
+      }
+    }
+    const plan = bridge.ignoreAction.planRestoreIgnored(fm, { restoreStatus, restoreIdealDue });
+    if (!plan.ok) return plan;
+    const writeResult = await vaultWriter.patchFrontmatter({
+      file: targetFile,
+      patch: plan.patch || {},
+      removeKeys: plan.removeKeys || [],
+    });
+    if (typeof plugin._invalidateIRCollection === 'function') plugin._invalidateIRCollection(true);
+    return { ok: true, applied: true, plan, writeResult };
+  };
+
   plugin.formatHighlightWithStyle = (text, styleId = null) => {
     const resolvedStyleId = styleId || plugin.settings?.supermemo?.highlight_style || undefined;
     const customPresets = plugin.settings?.supermemo?.custom_highlight_presets || [];
@@ -370,6 +400,18 @@ function attachSuperMemoWiring(plugin) {
         const res = await plugin.ignoreTopicOrExtract();
         if (res?.ok) new Notice('已忽略当前摘录（已移出复习队列，笔记保留）。');
         else if (res?.message) new Notice(res.message);
+      },
+    });
+    plugin.addCommand({
+      id: 'memoflow-restore-ignored-extract',
+      name: '恢复已忽略摘录',
+      callback: async () => {
+        const res = await plugin.restoreIgnoredExtract();
+        if (res?.ok && res.applied) {
+          new Notice(`已恢复已忽略摘录（status=${res.plan?.restoredStatus || 'active'}）。`);
+        } else if (res?.message) {
+          new Notice(res.message);
+        }
       },
     });
     plugin.addCommand({

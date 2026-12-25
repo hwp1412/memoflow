@@ -216,9 +216,10 @@ test('selectors.js supports Unified dual dates in buildForecast and eliminates h
   assert.match(cardDefault.dueTitle, /内置 FSRS/);
   assert.equal(/Spaced Repetition/.test(cardDefault.dueTitle), false);
 
-  // SR compat mode reports SR compat explicitly
+  // A legacy engine='sr' setting no longer switches the card scheduler: built-in FSRS copy applies.
   const cardSr = selectors.dueMeta({ type: 'card', status: 'active' }, todayDate, { cards: { engine: 'sr' } });
-  assert.match(cardSr.dueTitle, /Spaced Repetition/);
+  assert.match(cardSr.dueTitle, /内置 FSRS/);
+  assert.equal(/Spaced Repetition/.test(cardSr.dueTitle), false);
 
   // Unified dual-date forecast separates ideal vs effective vs postponed
   const rows = [

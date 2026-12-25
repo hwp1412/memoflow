@@ -77,39 +77,23 @@ test('session start retains the first item even when it is already active', () =
   assert.deepEqual(candidates(['first.md', 'second.md'], 'first.md', false), ['second.md']);
 });
 
-test('card completion is automatic only after SR returns to its deck menu', () => {
-  const confirm = main.match(/async _confirmSpacedRepetitionReview\(file, pending\) \{([\s\S]*?)\n  \}\n\n  _closeSpacedRepetitionDeckMenuWhenReady/)?.[1] || '';
-  const close = main.match(/_closeSpacedRepetitionDeckMenuWhenReady\(generation\) \{([\s\S]*?)\n  \}\n\n  openUserGuide/)?.[1] || '';
-  assert.match(confirm, /pending\.reviewed = true/);
-  assert.doesNotMatch(confirm, /consumeSessionItem/);
-  assert.match(close, /\.sr-deck-container:not\(\.sr-is-hidden\)/);
-  assert.match(close, /if \(pending\?\.reviewed\) this\.consumeSessionItem\(pending\.path/);
-});
-
 test('random due cards retain the same automatic handoff internally', () => {
   const method = main.match(/async randomDue\(\) \{([\s\S]*?)\n  \}\n\n  async gradeCurrent/)?.[1] || '';
   assert.match(method, /await this\.openLearningItem\(pick\)/);
 });
 
-test('completed single-note card review closes the Spaced Repetition deck menu', () => {
-  assert.match(main, /SPACED_REPETITION_TAB_VIEW = 'spaced-repetition-tab-view'/);
-  assert.match(main, /getLeavesOfType\(SPACED_REPETITION_TAB_VIEW\)/);
-  assert.match(main, /leaf\.detach\(\)/);
-  assert.match(main, /modal-close-button/);
-});
-
-test('the Toolkit registers three core commands and nine commands total', () => {
+test('the command palette keeps five core commands plus three E2E-only commands', () => {
   assert.match(main, /cmd\('build-session-queue'/);
   assert.match(main, /cmd\('next-element'/);
   assert.match(main, /cmd\('end-session',\s*'Grade current reading topic'/);
   assert.doesNotMatch(main, /cmd\('random-due'|cmd\('review-cards'|cmd\('review-cards-in-note'/);
-  // 9 user-facing commands + 3 E2E-only commands that exist only in --e2e
+  // 5 user-facing base commands + 3 E2E-only commands that exist only in --e2e
   // test builds (gated by the build-defined constant).
-  assert.equal((main.match(/\bcmd\('/g) || []).length, 12);
+  assert.equal((main.match(/\bcmd\('/g) || []).length, 8);
   for (const id of ['e2e-activate-unified', 'e2e-revoke-unified', 'e2e-status']) {
     assert.ok(main.includes(`cmd('${id}'`), id);
   }
   for (const id of ['capture-more', 'current-actions', 'open-toolkit-view', 'advanced-tools']) {
-    assert.match(main, new RegExp(`cmd\\('${id}'`));
+    assert.doesNotMatch(main, new RegExp(`cmd\\('${id}'`));
   }
 });
