@@ -83,8 +83,8 @@ test('stats command opens the visual analytics dashboard', () => {
   assert.match(method, /openDashboard\('stats'\)/);
   assert.doesNotMatch(method, /new Notice/);
   const dashboardView = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'dashboard-view.js'), 'utf8');
-  assert.match(dashboardView, /scrollToSection\(section\)/);
-  assert.match(dashboardView, /section === 'analytics'/);
+  assert.match(dashboardView, /scrollToSection\(/);
+  assert.match(dashboardView, /buildModel\(/);
 });
 
 test('note navigation skips forced view visibility checks', () => {

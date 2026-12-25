@@ -98,24 +98,9 @@ class MemoFlowPlugin extends BasePlugin {
       callback: () => this.startPdfRegionExtract(),
     });
     this.addCommand({
-      id: 'memoflow-split-pdf-toc',
-      name: '从 PDF 目录自动拆章',
-      callback: () => this.splitPdfByToc(),
-    });
-    this.addCommand({
-      id: 'memoflow-concept-study',
-      name: '按当前 Concept 概念专注学习',
-      callback: () => this.startConceptStudy(),
-    });
-    this.addCommand({
       id: 'memoflow-review-leeches',
       name: '查看顽固错题（Leech）清单',
       callback: () => this.openLeechReview(),
-    });
-    this.addCommand({
-      id: 'memoflow-migration-wizard',
-      name: '旧库迁移向导（预览 / 备份 / 回滚）',
-      callback: () => this.openMigrationWizard(),
     });
     this.addCommand({
       id: 'memoflow-undo-mercy',

@@ -82,18 +82,18 @@ test('random due cards retain the same automatic handoff internally', () => {
   assert.match(method, /await this\.openLearningItem\(pick\)/);
 });
 
-test('the Toolkit registers three core commands and nine commands total', () => {
+test('the command palette keeps five core commands plus three E2E-only commands', () => {
   assert.match(main, /cmd\('build-session-queue'/);
   assert.match(main, /cmd\('next-element'/);
   assert.match(main, /cmd\('end-session',\s*'Grade current reading topic'/);
   assert.doesNotMatch(main, /cmd\('random-due'|cmd\('review-cards'|cmd\('review-cards-in-note'/);
-  // 9 user-facing commands + 3 E2E-only commands that exist only in --e2e
+  // 5 user-facing base commands + 3 E2E-only commands that exist only in --e2e
   // test builds (gated by the build-defined constant).
-  assert.equal((main.match(/\bcmd\('/g) || []).length, 12);
+  assert.equal((main.match(/\bcmd\('/g) || []).length, 8);
   for (const id of ['e2e-activate-unified', 'e2e-revoke-unified', 'e2e-status']) {
     assert.ok(main.includes(`cmd('${id}'`), id);
   }
   for (const id of ['capture-more', 'current-actions', 'open-toolkit-view', 'advanced-tools']) {
-    assert.match(main, new RegExp(`cmd\\('${id}'`));
+    assert.doesNotMatch(main, new RegExp(`cmd\\('${id}'`));
   }
 });

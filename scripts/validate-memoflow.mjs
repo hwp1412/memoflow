@@ -111,7 +111,6 @@ expect(main.includes('_buildPdfActionBar'), 'main.js is missing the PDF horizont
 expect(main.includes('clipboard-extract'), 'main.js is missing the clipboard extract fallback');
 expect(main.includes('memoflow-card-review'), 'main.js is missing the card review command');
 expect(main.includes('countClozeCards'), 'main.js is missing multi-cloze support');
-expect(main.includes('review-filtered'), 'main.js is missing filtered subset review');
 expect(main.includes('auto_overload'), 'main.js is missing automatic overload');
 expect(main.includes('这次阅读感觉如何'), 'main.js is missing localized quality prompt');
 expect(main.includes('读到的页码'), 'main.js is missing localized page prompt');

@@ -45,8 +45,9 @@ test('concept resolves multi-level inherited policies, guards cycles, and collec
   assert.equal(conceptCore.resolveInheritedConcept({ file: cyclic[0].tfile, rows: cyclic }).conceptName, 'B');
 });
 
-test('src/main.js wires the Concept study command', async () => {
-  assert.ok(SRC_MAIN.includes("id: 'memoflow-concept-study'"));
+test('Concept study logic stays available while its command-palette entry is removed', async () => {
+  assert.equal(SRC_MAIN.includes("id: 'memoflow-concept-study'"), false);
+  assert.match(SRC_MAIN, /async startConceptStudy\(/);
   for (const removed of ['memoflow-neural-review', 'memoflow-spread-priority', 'memoflow-calibration-report']) {
     assert.equal(SRC_MAIN.includes(`id: '${removed}'`), false);
   }

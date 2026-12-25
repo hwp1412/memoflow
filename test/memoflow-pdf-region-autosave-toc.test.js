@@ -269,7 +269,8 @@ test('MemoFlowSettingTab renders auto_save_pdf_page toggle defaulting to true', 
 
 test('src/main.js wires PDF region crop, read_point auto-save, and TOC split behaviors', async () => {
   assert.match(SRC_MAIN, /id: 'memoflow-pdf-region-extract'/);
-  assert.match(SRC_MAIN, /id: 'memoflow-split-pdf-toc'/);
+  assert.equal(SRC_MAIN.includes("id: 'memoflow-split-pdf-toc'"), false);
+  assert.match(SRC_MAIN, /splitPdfByToc\(/);
   assert.match(SRC_MAIN, /addButton\('框选截图', 'pdf-region-extract'/);
   assert.match(READING_CSS, /\.mf-pdf-crop-marquee/);
   assert.match(READING_CSS, /\.mf-pdf-toc-textarea/);
