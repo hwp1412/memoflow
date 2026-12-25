@@ -3,6 +3,11 @@
 const { ItemView, Notice, MarkdownRenderer, TFile } = require('obsidian');
 const { formatIntervalLabel, RATINGS } = require('../fsrs/fsrs-engine.js');
 const { createCardSchedulerRegistry, normalizeDateIso } = require('../cards/index.js');
+const {
+  buildContextBreadcrumb,
+  extractEditableCard,
+  applyCardEditInPlace,
+} = require('../cards/card-edit-in-place.js');
 
 const REVIEW_VIEW_TYPE = 'memoflow-review';
 
@@ -37,6 +42,12 @@ class MemoFlowReviewView extends ItemView {
     this.busy = false;
     this.answerShown = false;
     this._lastCardReview = null;
+    this.editing = false;
+    this._currentCardCtx = null;
+    this._preferredCardId = null;
+    this._preserveAnswerOnNextRender = false;
+    this._boundKeydown = null;
+    this._inlineEditorEl = null;
   }
 
   getViewType() {
@@ -53,6 +64,10 @@ class MemoFlowReviewView extends ItemView {
 
   async onOpen() {
     this.contentEl.addClass('mf-review-view');
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !this._boundKeydown) {
+      this._boundKeydown = event => this._handleKeydown(event);
+      document.addEventListener('keydown', this._boundKeydown);
+    }
     const config = this.plugin._reviewConfig || null;
     this.plugin._reviewConfig = null;
     if (config) {
@@ -68,6 +83,9 @@ class MemoFlowReviewView extends ItemView {
 
   async configure({ mode = 'learn', paths = [] } = {}) {
     this._lastCardReview = null;
+    this.editing = false;
+    this._preferredCardId = null;
+    this._preserveAnswerOnNextRender = false;
     this.mode = mode === 'cards' ? 'cards' : 'learn';
     this.paths = Array.isArray(paths) ? paths.slice() : [];
     this.index = 0;
@@ -75,6 +93,71 @@ class MemoFlowReviewView extends ItemView {
   }
 
   async onClose() {
+    if (this._boundKeydown && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('keydown', this._boundKeydown);
+    }
+    this._boundKeydown = null;
+    this.editing = false;
+    this._currentCardCtx = null;
+  }
+
+  _handleKeydown(event) {
+    if (!event) return;
+    if (this.containerEl && this.containerEl.isConnected === false) return;
+    const activeView = this.app?.workspace?.getActiveViewOfType?.(MemoFlowReviewView);
+    if (activeView && activeView !== this) return;
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function' && document.querySelector('.modal-container')) {
+      return;
+    }
+
+    if (this.editing) {
+      if (event.key === 'Escape') {
+        event.preventDefault?.();
+        this._cancelInlineEdit();
+      } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        event.preventDefault?.();
+        void this._saveInlineEdit();
+      }
+      return;
+    }
+
+    const target = event.target;
+    const tag = String(target?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (this.busy) return;
+
+    const key = String(event.key || '');
+    if (key === 'z' || key === 'Z') {
+      if (this._lastCardReview) {
+        event.preventDefault?.();
+        void this.undoLastCardReview();
+      }
+      return;
+    }
+
+    if (!this._currentCardCtx) return;
+
+    if (event.code === 'Space' || key === ' ') {
+      if (!this.answerShown) {
+        event.preventDefault?.();
+        void this._revealCurrentAnswer();
+      }
+      return;
+    }
+
+    if (key === '1' || key === '2' || key === '3' || key === '4') {
+      if (this.answerShown) {
+        event.preventDefault?.();
+        void this._gradeCurrentCard(Number(key));
+      }
+      return;
+    }
+
+    if (key === 'e' || key === 'E') {
+      event.preventDefault?.();
+      void this._enterInlineEdit();
+    }
   }
 
   async loadSession() {
@@ -188,6 +271,9 @@ class MemoFlowReviewView extends ItemView {
     const token = ++this.token;
     this.busy = false;
     this.answerShown = false;
+    this.editing = false;
+    this._currentCardCtx = null;
+    this._inlineEditorEl = null;
     const root = this.contentEl;
     root.empty();
     const shell = el('div', { cls: 'mf-rv-shell' });
@@ -283,6 +369,7 @@ class MemoFlowReviewView extends ItemView {
     } catch {
       contentEl.textContent = stripFrontmatter(content);
     }
+    this._bindInternalLinks(contentEl, file.path);
     const actions = el('div', { cls: 'mf-rv-actions' });
     actions.appendChild(this._actionButton('评阅并下一项', async () => {
       const graded = await this.plugin._gradeTopic(file, fm, this.plugin._todayKey());
@@ -329,12 +416,111 @@ class MemoFlowReviewView extends ItemView {
     return this._renderFsrsCard(shell, file, fm, token, this._getCardScheduler());
   }
 
+  _buildBreadcrumbChain(file, fm) {
+    const resolveById = id => {
+      const idx = this.plugin?.identityIndex;
+      const p = idx && typeof idx.getPath === 'function' ? idx.getPath(id) : null;
+      if (p) {
+        const f = this.app?.vault?.getAbstractFileByPath?.(p);
+        if (f) return { file: f, fm: this.app?.metadataCache?.getFileCache?.(f)?.frontmatter || null };
+      }
+      if (typeof this.plugin?.getIRRows === 'function') {
+        const row = this.plugin.getIRRows().find(r => String(r?.fm?.mf_id || '').toLowerCase() === id);
+        if (row?.tfile) return { file: row.tfile, fm: row.fm };
+      }
+      return null;
+    };
+    const resolveByLink = (linkName, fromFile) => {
+      const dest = this.app?.metadataCache?.getFirstLinkpathDest?.(linkName, fromFile?.path || '');
+      if (dest) return { file: dest, fm: this.app?.metadataCache?.getFileCache?.(dest)?.frontmatter || null };
+      if (typeof this.plugin?.getIRRows === 'function') {
+        const needle = String(linkName || '').toLowerCase();
+        const row = this.plugin.getIRRows().find(r => String(r?.tfile?.basename || '').toLowerCase() === needle);
+        if (row?.tfile) return { file: row.tfile, fm: row.fm };
+      }
+      return null;
+    };
+    return buildContextBreadcrumb({ file, fm, resolveById, resolveByLink });
+  }
+
+  _renderBreadcrumb(panel, file, fm) {
+    const chain = this._buildBreadcrumbChain(file, fm);
+    if (!chain.length) return null;
+    const nav = el('nav', { cls: 'mf-rv-breadcrumb', attrs: { 'aria-label': '来源上下文' } });
+    chain.forEach((node, idx) => {
+      if (idx > 0) nav.appendChild(el('span', { cls: 'mf-rv-breadcrumb-sep', text: '›' }));
+      const link = el('a', {
+        cls: 'internal-link mf-rv-breadcrumb-link',
+        text: node.title,
+        attrs: { 'data-href': node.linkText || node.path || node.title, href: node.linkText || node.path || node.title },
+      });
+      nav.appendChild(link);
+    });
+    this._bindInternalLinks(nav, file.path);
+    panel.appendChild(nav);
+    return nav;
+  }
+
+  _findInternalLink(target, container) {
+    if (!target) return null;
+    if (typeof target.closest === 'function') {
+      const hit = target.closest('a.internal-link');
+      if (hit && (!container?.contains || container.contains(hit))) return hit;
+    }
+    const cls = String(target.className || '');
+    if (String(target.tagName || '').toUpperCase() === 'A' && /\binternal-link\b/.test(cls)) {
+      return target;
+    }
+    return null;
+  }
+
+  _bindInternalLinks(container, sourcePath = '') {
+    if (!container || typeof container.addEventListener !== 'function') return;
+    container.addEventListener('click', event => {
+      const link = this._findInternalLink(event?.target, container);
+      if (!link) return;
+      const href = link.getAttribute?.('data-href') || link.getAttribute?.('href') || String(link.textContent || '').trim();
+      if (!href) return;
+      event.preventDefault?.();
+      void this.app?.workspace?.openLinkText?.(href, sourcePath || '', Boolean(event?.metaKey || event?.ctrlKey));
+    });
+    container.addEventListener('mouseover', event => {
+      const link = this._findInternalLink(event?.target, container);
+      if (!link) return;
+      const href = link.getAttribute?.('data-href') || link.getAttribute?.('href') || String(link.textContent || '').trim();
+      if (!href) return;
+      this.app?.workspace?.trigger?.('hover-link', {
+        event,
+        source: 'preview',
+        hoverParent: this,
+        targetEl: link,
+        linktext: href,
+        sourcePath: sourcePath || '',
+      });
+    });
+  }
+
+  _separatorOptions(fm = null) {
+    const sep = this.plugin?.settings?.spaced_repetition || {};
+    const opts = {
+      singleLineCardSeparator: sep.singleLineCardSeparator || '::',
+      singleLineReversedCardSeparator: sep.singleLineReversedCardSeparator || ':::',
+      multilineCardSeparator: sep.multilineCardSeparator || '?',
+      multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
+    };
+    if (fm) opts.frontmatter = fm;
+    return opts;
+  }
+
   async _renderFsrsCard(shell, file, fm, token, scheduler = this._getCardScheduler()) {
     const panel = el('div', { cls: 'mf-rv-panel' });
-    panel.appendChild(el('div', { cls: 'mf-rv-meta' }, [
+    this._renderBreadcrumb(panel, file, fm);
+    const metaChildren = [
       el('span', { cls: 'mf-rv-type', text: 'FSRS 卡片' }),
       el('span', { cls: 'mf-rv-pill', text: fm?.source ? String(fm.source).replace(/^\[\[|\]\]$/g, '').split('|')[0] : '卡片' }),
-    ]));
+    ];
+    const meta = el('div', { cls: 'mf-rv-meta' }, metaChildren);
+    panel.appendChild(meta);
     const stage = el('div', { cls: 'mf-rv-card-stage' });
     panel.appendChild(stage);
     shell.appendChild(panel);
@@ -435,7 +621,24 @@ class MemoFlowReviewView extends ItemView {
       return;
     }
 
-    const card = dueCards[0];
+    let card = dueCards[0];
+    if (this._preferredCardId) {
+      const preferred = dueCards.find(entry => entry.cardId === this._preferredCardId);
+      if (preferred) card = preferred;
+      this._preferredCardId = null;
+    }
+
+    const editBtn = el('button', {
+      cls: 'mf-rv-btn is-subtle mf-rv-edit-btn',
+      text: '✎ 编辑',
+      attrs: { type: 'button', title: '原地编辑当前卡片（快捷键 E）' },
+    });
+    editBtn.addEventListener('click', () => {
+      void this._enterInlineEdit();
+    });
+    meta.appendChild(el('span', { cls: 'mf-rv-meta-spacer' }));
+    meta.appendChild(editBtn);
+
     if (card.isLeech) {
       const banner = el('div', { cls: 'mf-rv-leech-banner' }, [
         el('span', { text: `⚠️ 顽固错题（已遗忘 ${card.state.lapses} 次）— 建议回到父摘录重新精简或拆卡` }),
@@ -452,25 +655,21 @@ class MemoFlowReviewView extends ItemView {
       stage.appendChild(banner);
     }
 
-    stage.appendChild(el('div', {
+    const kicker = el('div', {
       cls: 'mf-rv-card-kicker',
       text: dueCards.length > 1 ? `先回忆，再显示答案 · 本笔记剩余 ${dueCards.length} 张` : '先回忆，再显示答案',
-    }));
+    });
+    stage.appendChild(kicker);
     const front = el('div', { cls: 'mf-rv-card-face' });
     const back = el('div', { cls: 'mf-rv-card-face is-answer' });
     back.hidden = true;
     stage.append(front, back);
-    await this._renderCardFace(front, card.front);
+    await this._renderCardFace(front, card.front, file.path);
     if (token !== this.token) return;
 
     const actions = el('div', { cls: 'mf-rv-actions' });
     const reveal = this._actionButton('显示答案', async () => {
-      reveal.remove();
-      await this._renderCardFace(back, card.back);
-      back.hidden = false;
-      this.answerShown = true;
-      stage.appendChild(this._fsrsGradeRow(file, fm, card, scheduler));
-      this.busy = false;
+      await this._revealCurrentAnswer();
     }, { primary: true });
     actions.appendChild(reveal);
     actions.appendChild(this._actionButton('跳过', async () => {
@@ -482,72 +681,248 @@ class MemoFlowReviewView extends ItemView {
       await this.app.workspace.getLeaf(false).openFile(file);
     }, { subtle: true }));
     panel.appendChild(actions);
+
+    this._currentCardCtx = {
+      file,
+      fm,
+      card,
+      scheduler,
+      stage,
+      kickerEl: kicker,
+      frontEl: front,
+      backEl: back,
+      actionsEl: actions,
+      revealBtn: reveal,
+      editBtn,
+      gradeRowEl: null,
+    };
+
+    if (this._preserveAnswerOnNextRender) {
+      this._preserveAnswerOnNextRender = false;
+      await this._revealCurrentAnswer();
+    }
+  }
+
+  async _revealCurrentAnswer() {
+    const ctx = this._currentCardCtx;
+    if (!ctx || this.answerShown || this.editing) return;
+    this.busy = true;
+    try {
+      ctx.revealBtn?.remove?.();
+      await this._renderCardFace(ctx.backEl, ctx.card.back, ctx.file.path);
+      ctx.backEl.hidden = false;
+      this.answerShown = true;
+      const gradeRow = this._fsrsGradeRow(ctx.file, ctx.fm, ctx.card, ctx.scheduler);
+      ctx.gradeRowEl = gradeRow;
+      ctx.stage.appendChild(gradeRow);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async _gradeCurrentCard(rating) {
+    const ctx = this._currentCardCtx;
+    if (!ctx || this.busy || this.editing) return;
+    this.busy = true;
+    const { file, fm, card, scheduler } = ctx;
+    const todayIso = this._todayIso();
+    const result = typeof scheduler?.review === 'function'
+      ? await scheduler.review(card.cardId, rating, { file, fm, dateIso: todayIso })
+      : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, todayIso);
+    if (result?.blocked && result?.code === 'E_DUPLICATE_MF_ID') {
+      new Notice(result.message || '检测到重复 mf_id，已阻断本次 FSRS 写入。', 8000);
+      this.busy = false;
+      await this.render();
+      return;
+    }
+    this.plugin._scheduleStatusBarRefresh?.(0);
+    if (result?.ok && result?.event?.eventId) {
+      this._lastCardReview = {
+        eventId: result.event.eventId,
+        cardId: result.cardId || card.cardId,
+        filePath: file.path,
+        index: this.index,
+      };
+    }
+    if (result?.isLeech) {
+      new Notice('检测到顽固错题（Leech）：建议点「回溯父摘录重构」精简或拆卡。', 7000);
+    }
+    const remaining = typeof scheduler?.getDueSubCardsForFile === 'function'
+      ? await scheduler.getDueSubCardsForFile(file, todayIso, { fm, includePreviews: false })
+      : await this.plugin.getDueFsrsSubCards(file, todayIso);
+    if (remaining.length > 0) {
+      this.busy = false;
+      await this.render();
+      return;
+    }
+    await this.plugin.consumeSessionItem?.(file.path, { background: true });
+    this.index += 1;
+    await this.render();
+  }
+
+  async _enterInlineEdit() {
+    const ctx = this._currentCardCtx;
+    if (!ctx || this.editing || this.busy) return;
+    const readContent = typeof this.app.vault.read === 'function'
+      ? this.app.vault.read(ctx.file)
+      : this.app.vault.cachedRead(ctx.file);
+    const content = await readContent.catch(() => '');
+    const sepOpts = this._separatorOptions(ctx.fm);
+    const extracted = extractEditableCard(content, ctx.card, sepOpts);
+    if (!extracted.editable) {
+      new Notice(extracted.reason || '当前卡片暂不支持原地编辑，请打开原笔记修改。', 6000);
+      return;
+    }
+
+    this.editing = true;
+    ctx.editState = extracted;
+    if (ctx.kickerEl) ctx.kickerEl.hidden = true;
+    if (ctx.frontEl) ctx.frontEl.hidden = true;
+    if (ctx.backEl) ctx.backEl.hidden = true;
+    if (ctx.gradeRowEl) ctx.gradeRowEl.hidden = true;
+    if (ctx.actionsEl) ctx.actionsEl.hidden = true;
+
+    const editor = el('div', { cls: 'mf-rv-inline-editor' });
+    let frontInput = null;
+    let backInput = null;
+    let clozeInput = null;
+
+    if (extracted.mode === 'cloze') {
+      editor.appendChild(el('label', { cls: 'mf-rv-edit-label', text: '挖空正文（保留 {{c1::...}} 或 ==...==）' }));
+      clozeInput = el('textarea', { cls: 'mf-rv-edit-textarea mf-rv-edit-cloze', attrs: { rows: '5' } });
+      clozeInput.value = extracted.clozeText;
+      editor.appendChild(clozeInput);
+    } else {
+      editor.appendChild(el('label', { cls: 'mf-rv-edit-label', text: '题面' }));
+      frontInput = el('textarea', { cls: 'mf-rv-edit-textarea mf-rv-edit-front', attrs: { rows: '3' } });
+      frontInput.value = extracted.front;
+      editor.appendChild(frontInput);
+      editor.appendChild(el('label', { cls: 'mf-rv-edit-label', text: '答案' }));
+      backInput = el('textarea', { cls: 'mf-rv-edit-textarea mf-rv-edit-back', attrs: { rows: '4' } });
+      backInput.value = extracted.back;
+      editor.appendChild(backInput);
+    }
+
+    const btnRow = el('div', { cls: 'mf-rv-edit-actions' });
+    const cancelBtn = el('button', {
+      cls: 'mf-rv-btn is-subtle mf-rv-edit-cancel',
+      text: '取消（Esc）',
+      attrs: { type: 'button' },
+    });
+    cancelBtn.addEventListener('click', () => this._cancelInlineEdit());
+    const saveBtn = el('button', {
+      cls: 'mf-rv-btn is-primary mod-cta mf-rv-edit-save',
+      text: '保存（⌘/Ctrl+Enter）',
+      attrs: { type: 'button' },
+    });
+    saveBtn.addEventListener('click', () => {
+      void this._saveInlineEdit();
+    });
+    btnRow.append(cancelBtn, saveBtn);
+    editor.appendChild(btnRow);
+
+    ctx.editorInputs = { frontInput, backInput, clozeInput, saveBtn };
+    this._inlineEditorEl = editor;
+    ctx.stage.appendChild(editor);
+    (frontInput || clozeInput)?.focus?.();
+  }
+
+  _cancelInlineEdit() {
+    const ctx = this._currentCardCtx;
+    if (!this.editing) return;
+    this.editing = false;
+    this._inlineEditorEl?.remove?.();
+    this._inlineEditorEl = null;
+    if (ctx) {
+      if (ctx.kickerEl) ctx.kickerEl.hidden = false;
+      if (ctx.frontEl) ctx.frontEl.hidden = false;
+      if (ctx.backEl) ctx.backEl.hidden = !this.answerShown;
+      if (ctx.gradeRowEl) ctx.gradeRowEl.hidden = false;
+      if (ctx.actionsEl) ctx.actionsEl.hidden = false;
+      ctx.editState = null;
+      ctx.editorInputs = null;
+    }
+  }
+
+  async _saveInlineEdit() {
+    const ctx = this._currentCardCtx;
+    if (!this.editing || !ctx || this.busy) return;
+    const { file, fm, card, scheduler, editState, editorInputs } = ctx;
+    const edits = editState.mode === 'cloze'
+      ? { clozeText: editorInputs.clozeInput?.value ?? '' }
+      : { front: editorInputs.frontInput?.value ?? '', back: editorInputs.backInput?.value ?? '' };
+    const sepOpts = this._separatorOptions(fm);
+    const wasAnswerShown = this.answerShown;
+
+    this.busy = true;
+    if (editorInputs.saveBtn) editorInputs.saveBtn.disabled = true;
+
+    let patchResult = null;
+    try {
+      await this.app.vault.process(file, current => {
+        patchResult = applyCardEditInPlace(current, card, edits, sepOpts);
+        return patchResult.ok ? patchResult.content : current;
+      });
+    } catch (error) {
+      console.error('[MemoFlow] inline card edit failed', error);
+      new Notice(`保存失败：${error.message || '未知错误'}`, 7000);
+      this.busy = false;
+      if (editorInputs.saveBtn) editorInputs.saveBtn.disabled = false;
+      return;
+    }
+
+    if (!patchResult || !patchResult.ok) {
+      new Notice(patchResult?.message || '修改未通过校验，未写入笔记。', 7000);
+      this.busy = false;
+      if (editorInputs.saveBtn) editorInputs.saveBtn.disabled = false;
+      return;
+    }
+
+    scheduler?.invalidateCache?.(file.path);
+    this.plugin._triggerCardNoteProjectionAsync?.({ file });
+    this.editing = false;
+    this._inlineEditorEl = null;
+    this._preferredCardId = card.cardId;
+    this._preserveAnswerOnNextRender = wasAnswerShown;
+    new Notice('卡片已保存');
+    await this.render();
   }
 
   _fsrsGradeRow(file, fm, card, scheduler = this._getCardScheduler()) {
     const labels = [
-      ['重来', RATINGS.AGAIN],
-      ['较难', RATINGS.HARD],
-      ['记得', RATINGS.GOOD],
-      ['简单', RATINGS.EASY],
+      ['重来', RATINGS.AGAIN, '1'],
+      ['较难', RATINGS.HARD, '2'],
+      ['记得', RATINGS.GOOD, '3'],
+      ['简单', RATINGS.EASY, '4'],
     ];
     const row = el('div', { cls: 'mf-rv-grade' });
-    for (const [label, rating] of labels) {
+    for (const [label, rating, shortcut] of labels) {
       const preview = card.previews?.[rating];
       const hint = preview ? formatIntervalLabel(preview.intervalDays, preview.scheduledMinutes) : '';
-      const button = el('button', { attrs: { type: 'button' } }, [
-        el('strong', { text: label }),
+      const button = el('button', { attrs: { type: 'button', 'data-rating': String(rating) } }, [
+        el('div', { cls: 'mf-rv-grade-head' }, [
+          el('strong', { text: label }),
+          el('kbd', { cls: 'mf-rv-kbd', text: shortcut }),
+        ]),
         el('span', { text: hint }),
       ]);
-      button.addEventListener('click', async () => {
-        if (this.busy) return;
-        this.busy = true;
+      button.addEventListener('click', () => {
         button.disabled = true;
-        const todayIso = this._todayIso();
-        const result = typeof scheduler?.review === 'function'
-          ? await scheduler.review(card.cardId, rating, { file, fm, dateIso: todayIso })
-          : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, todayIso);
-        if (result?.blocked && result?.code === 'E_DUPLICATE_MF_ID') {
-          new Notice(result.message || '检测到重复 mf_id，已阻断本次 FSRS 写入。', 8000);
-          this.busy = false;
-          await this.render();
-          return;
-        }
-        if (result?.ok && result?.event?.eventId) {
-          this._lastCardReview = {
-            eventId: result.event.eventId,
-            cardId: result.cardId || card.cardId,
-            filePath: file.path,
-            index: this.index,
-          };
-        }
-        if (result?.isLeech) {
-          new Notice('检测到顽固错题（Leech）：建议点「回溯父摘录重构」精简或拆卡。', 7000);
-        }
-        const remaining = typeof scheduler?.getDueSubCardsForFile === 'function'
-          ? await scheduler.getDueSubCardsForFile(file, todayIso, { fm, includePreviews: false })
-          : await this.plugin.getDueFsrsSubCards(file, todayIso);
-        if (remaining.length > 0) {
-          this.busy = false;
-          await this.render();
-          return;
-        }
-        await this.plugin.consumeSessionItem?.(file.path, { background: true });
-        this.index += 1;
-        await this.render();
+        void this._gradeCurrentCard(rating);
       });
       row.appendChild(button);
     }
     return row;
   }
 
-  async _renderCardFace(target, markdown) {
+  async _renderCardFace(target, markdown, sourcePath = '') {
     target.empty();
     try {
-      await MarkdownRenderer.render(this.app, String(markdown || ''), target, '', this);
+      await MarkdownRenderer.render(this.app, String(markdown || ''), target, sourcePath || '', this);
     } catch {
       target.textContent = String(markdown || '');
     }
+    this._bindInternalLinks(target, sourcePath || '');
   }
 
 }

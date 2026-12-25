@@ -55,6 +55,10 @@ class MemoFlowPlugin extends BasePlugin {
     this._cardProjectionLoadTimer = null;
     this._priorityDiagnostics = new Map();
     this._priorityDiagnosticLog = new Map();
+    this._statusBarEl = null;
+    this._statusBarRefreshTimer = null;
+    this._statusBarRefreshSeq = 0;
+    this._autoStartOnOpenRan = false;
     this.identityIndex = new EntityIdentityIndex();
     this._identityBridge = createIdentityIndexBridge({
       app: this.app,
@@ -71,7 +75,16 @@ class MemoFlowPlugin extends BasePlugin {
     this._superMemoWiring = attachSuperMemoWiring(this);
     this.getAnalyticsService();
     this.getCardSchedulerRegistry();
-    this.addRibbonIcon('layout-dashboard', 'MemoFlow：学习面板', () => this.openMemoFlow());
+    this.addRibbonIcon('play', 'MemoFlow：开始今日学习', () => { void this.startLearning(); });
+    if (typeof this.addStatusBarItem === 'function') {
+      const statusBarEl = this.addStatusBarItem();
+      statusBarEl?.addClass?.('mod-clickable', 'mf-status-bar-pill');
+      statusBarEl?.setAttribute?.('role', 'button');
+      statusBarEl?.setAttribute?.('title', '点击开始 MemoFlow 今日学习');
+      statusBarEl?.setText?.('▶ 今日待学 …');
+      statusBarEl?.addEventListener?.('click', () => { void this.startLearning(); });
+      this._statusBarEl = statusBarEl;
+    }
     this.addCommand({
       id: 'open-memoflow',
       name: '打开 MemoFlow 学习面板',
@@ -172,19 +185,23 @@ class MemoFlowPlugin extends BasePlugin {
         this._identityBridge?.onMetadataChanged(file);
         this._schedulePdfHighlightSync();
         this._notePriorityDiagnostic(file);
+        this._scheduleStatusBarRefresh();
       }));
     }
     if (typeof this.app.vault?.on === 'function') {
       this.registerEvent(this.app.vault.on('create', file => {
         if (file?.extension === 'md') this._identityBridge?.onMetadataChanged(file);
+        this._scheduleStatusBarRefresh();
       }));
       this.registerEvent(this.app.vault.on('delete', file => {
         this._identityBridge?.onDelete(file);
         this._schedulePdfHighlightSync();
+        this._scheduleStatusBarRefresh();
       }));
       this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
         this._identityBridge?.onRename(file, oldPath);
         this._schedulePdfHighlightSync();
+        this._scheduleStatusBarRefresh();
       }));
       // MF-QA-03: card body edits change the live sub-card set; recompute the six
       // card projections after a debounce (the unchanged guard stops write loops).
@@ -193,12 +210,15 @@ class MemoFlowPlugin extends BasePlugin {
         const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
         if (fm?.type !== 'card') return;
         this._scheduleCardNoteProjection(file);
+        this._scheduleStatusBarRefresh();
       }));
     }
     this.app.workspace.onLayoutReady(() => {
       this._identityBridge?.syncFromRows();
       this._syncReadingSurface();
       this._scheduleAllCardNoteProjection();
+      this._scheduleStatusBarRefresh(0);
+      void this._maybeAutoStartOnOpen();
     });
   }
 
@@ -484,6 +504,13 @@ class MemoFlowPlugin extends BasePlugin {
 
   async onunload() {
     this._cancelPdfRegionCrop?.();
+    if (this._statusBarRefreshTimer) {
+      const clear = (typeof window !== 'undefined' && typeof window.clearTimeout === 'function')
+        ? window.clearTimeout
+        : clearTimeout;
+      clear(this._statusBarRefreshTimer);
+      this._statusBarRefreshTimer = null;
+    }
     for (const timer of this._cardProjectionTimers?.values?.() || []) {
       if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(timer);
     }
@@ -657,28 +684,47 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async _getPdfPageCountForAdmission(pdfFile) {
-    const currentCount = () => {
-      const leaves = this.app.workspace.getLeavesOfType?.('pdf') || [];
-      const view = leaves.map(leaf => leaf.view).find(v => v?.file?.path === pdfFile.path);
-      const num = Number(pdfPage.getPdfDocument(view)?.numPages);
-      return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
+    const currentCount = (extraLeaf = null) => {
+      const candidateViews = [];
+      if (extraLeaf?.view?.file?.path === pdfFile.path) {
+        candidateViews.push(extraLeaf.view);
+      }
+      for (const leaf of this.app.workspace.getLeavesOfType?.('pdf') || []) {
+        if (leaf?.view?.file?.path === pdfFile.path) candidateViews.push(leaf.view);
+      }
+      for (const view of candidateViews) {
+        const num = Number(pdfPage.getPdfDocument(view)?.numPages);
+        if (Number.isFinite(num) && num > 0) return Math.trunc(num);
+      }
+      return 0;
     };
+    const alreadyOpen = (this.app.workspace.getLeavesOfType?.('pdf') || [])
+      .some(leaf => leaf?.view?.file?.path === pdfFile.path);
     const existing = currentCount();
     if (existing) return existing;
+    if (alreadyOpen) return 0;
+
+    let tempLeaf = null;
     try {
       if (typeof this.app.workspace.getLeaf !== 'function') return 0;
-      const leaf = this.app.workspace.getLeaf('tab');
-      if (!leaf || typeof leaf.openFile !== 'function') return 0;
-      await leaf.openFile(pdfFile);
+      tempLeaf = this.app.workspace.getLeaf('tab');
+      if (!tempLeaf || typeof tempLeaf.openFile !== 'function') return 0;
+      await tempLeaf.openFile(pdfFile, { active: false });
+      const immediate = currentCount(tempLeaf);
+      if (immediate) return immediate;
       // The native PDF view loads its document asynchronously. Poll briefly so
       // the one-second admission can still record the real total page count.
       for (let attempt = 0; attempt < 20; attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 100));
-        const count = currentCount();
+        const count = currentCount(tempLeaf);
         if (count) return count;
       }
     } catch (error) {
       console.warn('[MemoFlow] could not read PDF page count for admission', error);
+    } finally {
+      if (tempLeaf && typeof tempLeaf.detach === 'function') {
+        try { tempLeaf.detach(); } catch { /* ignore detach error */ }
+      }
     }
     return 0;
   }
@@ -722,6 +768,28 @@ class MemoFlowPlugin extends BasePlugin {
       name = `${baseName} ${suffix++}`;
       path = `${folder}/${name}.md`;
     }
+    // Lazily complete startup authorization in a healthy Unified vault so
+    // right-click PDF admission does not hit a transient fail-closed block
+    // before onLayoutReady's auto-start finishes. Suspended vaults or genuine
+    // blockers (unmigrated topics, duplicate IDs) still fail closed below.
+    if (
+      !this.mfUs1Suspended
+      && typeof this._mfUs1EffectiveMode === 'function'
+      && this._mfUs1EffectiveMode() === 'unified'
+      && (typeof this._mfUs1CreationAuthorization !== 'function' || !this._mfUs1CreationAuthorization())
+      && typeof this._mfUs1AutoStartRuntime === 'function'
+    ) {
+      try {
+        const auto = await this._mfUs1AutoStartRuntime();
+        if (auto?.reason === 'E_ALREADY_RUNNING') {
+          for (let attempt = 0; attempt < 20 && this.mfUs1AutoStartBusy; attempt += 1) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+        }
+      } catch (error) {
+        console.warn('[MemoFlow] lazy runtime auto-start before quickAdmitPdf failed', error);
+      }
+    }
     let created = null;
     const mfCreation = typeof this._mfUs1CreateTopicFromHost === 'function'
       ? await this._mfUs1CreateTopicFromHost({ requestId, kind: 'source', priority: quickAdmit.DEFAULT_ADMIT_PRIORITY, path, content })
@@ -748,6 +816,7 @@ class MemoFlowPlugin extends BasePlugin {
       }
     }
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    this._scheduleStatusBarRefresh?.();
     new Notice(`已加入学习队列：${created?.basename || pdfFile.basename}${totalPages ? ` · ${totalPages} 页` : ''}`);
     return created;
   }
@@ -782,6 +851,7 @@ class MemoFlowPlugin extends BasePlugin {
       for (const [key, value] of Object.entries(patch)) writer[key] = value;
     });
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    this._scheduleStatusBarRefresh?.();
     new Notice(`已加入学习队列：${file.basename}`);
     return file;
   }
@@ -2371,9 +2441,92 @@ class MemoFlowPlugin extends BasePlugin {
     if (openFirst) await this.nextElement({ fromStart: true });
   }
 
+  async getTodayDueCount() {
+    try {
+      const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+      const todayIso = this._fsrsTodayIso(new Date());
+      const mode = typeof this._mfUs1EffectiveMode === 'function' ? this._mfUs1EffectiveMode() : 'legacy';
+      let topicsCount = 0;
+      if (mode === 'unified') {
+        try {
+          const { buildUnifiedQueue } = require('./integration/unified-queue-source.js');
+          const unified = buildUnifiedQueue({
+            rows,
+            mode,
+            today: todayIso,
+            config: this.settings?.queueConfig || undefined,
+          });
+          topicsCount = Array.isArray(unified?.queue?.selected) ? unified.queue.selected.length : 0;
+        } catch {
+          topicsCount = 0;
+        }
+      } else {
+        const selectors = require('./data/selectors.js');
+        topicsCount = Number(selectors.buildCounts(rows, new Date(), this.settings)?.due) || 0;
+      }
+      let cardNotesCount = 0;
+      if (this.settings?.queue?.mix_cards !== false) {
+        const scheduler = this.getActiveCardScheduler?.();
+        if (scheduler?.isReady?.()) {
+          const dueCards = await scheduler.listDueCards(todayIso, { rows });
+          cardNotesCount = new Set((dueCards || []).map(item => item?.filePath).filter(Boolean)).size;
+        }
+      }
+      return topicsCount + cardNotesCount;
+    } catch (error) {
+      console.warn('[MemoFlow] getTodayDueCount failed', error);
+      return 0;
+    }
+  }
+
+  async refreshStatusBar() {
+    const seq = ++this._statusBarRefreshSeq;
+    const count = await this.getTodayDueCount();
+    if (seq !== this._statusBarRefreshSeq || !this._statusBarEl) {
+      return { count, skipped: true };
+    }
+    const label = count > 0 ? `▶ 今日待学 ${count}` : '今日已清空';
+    this._statusBarEl.setText?.(label);
+    this._statusBarEl.toggleClass?.('is-empty', count === 0);
+    return { count, label };
+  }
+
+  _scheduleStatusBarRefresh(delayMs = 250) {
+    if (!this._statusBarEl) return;
+    const clear = (typeof window !== 'undefined' && typeof window.clearTimeout === 'function')
+      ? window.clearTimeout
+      : clearTimeout;
+    const schedule = (typeof window !== 'undefined' && typeof window.setTimeout === 'function')
+      ? window.setTimeout
+      : setTimeout;
+    if (this._statusBarRefreshTimer) clear(this._statusBarRefreshTimer);
+    this._statusBarRefreshTimer = schedule(() => {
+      this._statusBarRefreshTimer = null;
+      void this.refreshStatusBar();
+    }, Math.max(0, Number(delayMs) || 0));
+  }
+
+  async _maybeAutoStartOnOpen() {
+    if (!this.settings?.misc?.auto_start_on_open) return { started: false, reason: 'disabled' };
+    if (this._autoStartOnOpenRan) return { started: false, reason: 'already-ran' };
+    this._autoStartOnOpenRan = true;
+    const count = await this.getTodayDueCount();
+    if (count <= 0) return { started: false, reason: 'empty' };
+    await this.startLearning();
+    return { started: true, count };
+  }
+
+  async consumeSessionItem(path, options) {
+    const result = await super.consumeSessionItem(path, options);
+    this._scheduleStatusBarRefresh?.(0);
+    return result;
+  }
+
   async buildSessionQueue(options = {}) {
     await this._maybeAutoOverload();
-    return super.buildSessionQueue(options);
+    const res = await super.buildSessionQueue(options);
+    this._scheduleStatusBarRefresh?.(0);
+    return res;
   }
 
   async _maybeAutoOverload() {
@@ -2469,10 +2622,12 @@ class MemoFlowPlugin extends BasePlugin {
   async gradeFsrsSubCard(file, cardId, rating, todayInput = new Date()) {
     if (!file || !cardId) return null;
     const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
-    return scheduler.review(cardId, rating, {
+    const result = await scheduler.review(cardId, rating, {
       file,
       dateIso: this._fsrsTodayIso(todayInput),
     });
+    this._scheduleStatusBarRefresh?.(0);
+    return result;
   }
 
   async forgetCard(cardId, options = {}) {
@@ -2518,6 +2673,7 @@ class MemoFlowPlugin extends BasePlugin {
           filePath: options.filePath || null,
           noteId: storedEvent.noteId || null,
         });
+        this._scheduleStatusBarRefresh?.(0);
         return {
           ok: true,
           eventId: storedEvent.eventId,
@@ -2535,6 +2691,7 @@ class MemoFlowPlugin extends BasePlugin {
         file: options.file || null,
         filePath: options.filePath || null,
       });
+      this._scheduleStatusBarRefresh?.(0);
     }
     return fallbackRes;
   }
@@ -2728,6 +2885,7 @@ class MemoFlowPlugin extends BasePlugin {
     }
     const outcome = await this.mercyUndoLast();
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    this._scheduleStatusBarRefresh?.(0);
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
       await leaf.view?.refresh?.();
     }
@@ -2745,7 +2903,11 @@ class MemoFlowPlugin extends BasePlugin {
       overdueCount: overdue.length,
       latestMercyBatch,
       buildPreview: days => this.previewOverloadMercy(days),
-      onChoose: days => this.spreadOverdue(overdue, days),
+      onChoose: async days => {
+        const res = await this.spreadOverdue(overdue, days);
+        this._scheduleStatusBarRefresh?.(0);
+        return res;
+      },
       onUndo: () => this.undoLastMercy(),
     }).open();
   }

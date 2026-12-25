@@ -506,6 +506,14 @@ class MemoFlowSettingTab extends PluginSettingTab {
         }));
 
     new Setting(section)
+      .setName('打开 Obsidian 时自动进入今日第 1 项')
+      .setDesc('开启后，打开 Obsidian 且工作区就绪时自动构建今日队列并进入第 1 项（今日无待学项时静默跳过）。默认关闭。')
+      .addToggle(toggle => toggle.setValue(Boolean(settings.auto_start_on_open)).onChange(value => {
+        settings.auto_start_on_open = value;
+        save();
+      }));
+
+    new Setting(section)
       .setName('静默摘录（不弹窗）')
       .setDesc('开启后，PDF 选区摘录、剪贴摘录与时间戳摘录会在后台直接完成，仅显示轻提示，不弹出「是否打开」确认框也不自动跳转新标签页（类似 SuperMemo Alt+X）。默认关闭。')
       .addToggle(toggle => toggle.setValue(Boolean(settings.silent_extract)).onChange(value => {

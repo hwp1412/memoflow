@@ -434,3 +434,120 @@ body.mf-theme-paper-ink .mf-rv-panel {
 .mf-rv-conflict-box .mf-rv-regenerate-id {
   border-radius: 6px;
 }
+
+/* Stage B: Status bar pill, context breadcrumb, inline card editor, keycaps. */
+.mf-status-bar-pill {
+  color: var(--text-normal);
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 0 6px;
+}
+
+.mf-status-bar-pill:hover {
+  background: var(--background-modifier-hover);
+}
+
+.mf-status-bar-pill.is-empty {
+  color: var(--text-muted);
+}
+
+.mf-rv-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 24px 0;
+  font-family: var(--font-interface);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mf-rv-breadcrumb-link {
+  color: var(--text-muted);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.mf-rv-breadcrumb-link:hover {
+  color: var(--text-normal);
+  text-decoration: underline;
+}
+
+.mf-rv-breadcrumb-sep {
+  color: var(--text-faint, var(--text-muted));
+  user-select: none;
+}
+
+.mf-rv-meta-spacer {
+  flex: 1;
+}
+
+.mf-rv-edit-btn {
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.mf-rv-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.mf-rv-edit-label {
+  font-family: var(--font-interface);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.mf-rv-edit-textarea {
+  width: 100%;
+  min-height: 88px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: var(--font-text, var(--font-interface));
+  font-size: 14px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.mf-rv-edit-textarea:focus {
+  border-color: var(--interactive-accent);
+  outline: none;
+}
+
+.mf-rv-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.mf-rv-grade-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mf-rv-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-family: var(--font-monospace, monospace);
+  font-size: 10px;
+  line-height: 1;
+}

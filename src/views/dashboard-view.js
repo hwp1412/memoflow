@@ -232,10 +232,8 @@ class MemoFlowDashboardView extends ItemView {
   }
 
   scrollToSection(section) {
-    if (section === 'analytics' && this.ui) this.ui.scrollToAnalytics();
+    if (section === 'analytics' && this.ui?.scrollToAnalytics) this.ui.scrollToAnalytics();
   }
-
-  scrollToSection() {}
 }
 
 module.exports = { VIEW_TYPE, MemoFlowDashboardView };
