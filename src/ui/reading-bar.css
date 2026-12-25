@@ -502,110 +502,15 @@ body.mf-theme-paper-ink .mf-reading-bar {
   color: var(--text-error, #d1242f);
 }
 
-/* Built-in offline EPUB reader */
-.mf-epub-view {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  overflow: hidden;
-  padding: 0;
-}
-
-.mf-epub-select {
-  max-width: 240px;
-  height: 27px;
-  padding: 0 8px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 7px;
-  background: var(--background-secondary);
-  color: var(--text-normal);
-  font-size: 11px;
-}
-
-.mf-epub-body {
-  flex: 1;
-  overflow: auto;
-  padding: 24px 20px 64px;
-  background: var(--background-primary);
-}
-
-.mf-epub-content {
-  max-width: 740px;
-  margin: 0 auto;
-  color: var(--text-normal);
-  font-size: 16px;
-  line-height: 1.85;
-}
-
-.mf-epub-block {
-  margin: 0 0 1em;
-}
-
-.mf-epub-li {
-  padding-left: 1.1em;
-}
-
-.mf-epub-blockquote {
-  padding: 8px 14px;
-  border-left: 3px solid var(--interactive-accent, #0969da);
-  background: var(--background-secondary);
-  border-radius: 6px;
-  color: var(--text-muted);
-}
-
-.mf-epub-pre {
-  overflow: auto;
-  padding: 12px;
-  border-radius: 8px;
-  background: var(--background-secondary);
-  font-family: var(--font-monospace);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.mf-epub-hl {
-  cursor: pointer;
-  border-radius: 3px;
-  padding: 0 2px;
-  color: inherit;
-  background: color-mix(in srgb, var(--mf-epub-hl-color, #ffd166) 42%, transparent);
-}
-
-.mf-epub-hl:hover {
-  background: color-mix(in srgb, var(--mf-epub-hl-color, #ffd166) 66%, transparent);
-}
-
-.mf-epub-empty {
-  padding: 36px 24px;
-  color: var(--text-muted);
-  text-align: center;
-}
-
 @media (pointer: coarse) {
-  .mf-pdf-btn,
-  .mf-epub-select {
+  .mf-pdf-btn {
     min-height: 36px;
-  }
-  .mf-epub-hl {
-    padding: 2px 4px;
   }
 }
 
 @media (max-width: 640px) {
-  .mf-pdf-bar,
-  .mf-epub-bar {
+  .mf-pdf-bar {
     gap: 6px;
     padding: 8px 10px;
-  }
-  .mf-epub-select {
-    max-width: 100%;
-    flex: 1 1 160px;
-  }
-  .mf-epub-body {
-    padding: 16px 14px 56px;
-  }
-  .mf-epub-content {
-    font-size: 15.5px;
-    line-height: 1.78;
   }
 }
