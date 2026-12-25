@@ -4,6 +4,8 @@ const { ItemView, Notice, Platform } = require('obsidian');
 const { createDashboard } = require('../ui/dashboard.js');
 const { buildModel } = require('../data/model.js');
 const { buildDemoModel } = require('../data/demo.js');
+const { normalizeVaultPath } = require('../sources/locator.js');
+const { handleDashboardAnalyticsAction } = require('../analytics/dashboard-adapter.js');
 const copy = require('../ui/copy.js');
 
 const VIEW_TYPE = 'memoflow-dashboard';
@@ -243,8 +245,51 @@ class MemoFlowDashboardView extends ItemView {
       case 'open-pdf':
         await this.openPdf(data.path);
         return;
-      default:
+      default: {
+        const analyticsService = typeof this.plugin?.getAnalyticsService === 'function'
+          ? this.plugin.getAnalyticsService()
+          : (this.plugin?.analyticsService || null);
+        const analyticsOutcome = await handleDashboardAnalyticsAction(action, data, {
+          analyticsService,
+          model: this.model,
+          rows: typeof this.plugin?.getIRRows === 'function' ? this.plugin.getIRRows() : [],
+          cards: this.plugin?.settings?.fsrs_store || {},
+          onExported: async result => {
+            if (!result?.safe) {
+              new Notice('导出安全校验未通过，已取消导出。', 6000);
+              return;
+            }
+            let copied = false;
+            try {
+              if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(result.content);
+                copied = true;
+              }
+            } catch {
+              copied = false;
+            }
+            const label = String(result.format || 'json').toUpperCase();
+            new Notice(copied
+              ? `已复制脱敏 ${label} 统计导出到剪贴板（${result.eventCount || 0} 条记录）。`
+              : `已生成脱敏 ${label} 统计导出（${result.eventCount || 0} 条记录）。`, 5000);
+          },
+          onOpenLeeches: async () => {
+            if (typeof this.plugin?.openLeechReview === 'function') {
+              await this.plugin.openLeechReview();
+            }
+          },
+          onUndoComplete: async result => {
+            if (result?.ok) {
+              new Notice('已撤销上次卡片评分。');
+              await this.refresh({ initial: false });
+            } else if (result?.message) {
+              new Notice(result.message, 6000);
+            }
+          },
+        });
+        if (analyticsOutcome?.handled) return;
         return;
+      }
     }
   }
 
@@ -267,24 +312,52 @@ class MemoFlowDashboardView extends ItemView {
     return (this.plugin.getIRRows() || []).find(row => row.tfile && row.tfile.path === path) || null;
   }
 
-  async openPath(path) {
-    if (!path) return;
+  _resolveSourceId(path) {
     const item = this.findQueueItem(path);
+    if (item?.fm?.mf_id) return item.fm.mf_id;
+    const row = this.findRow(path);
+    if (row?.fm?.mf_id) return row.fm.mf_id;
+    return null;
+  }
+
+  async openPath(path) {
+    const clean = normalizeVaultPath(path);
+    if (!clean) return;
+    if (typeof this.plugin.openSourceEntry === 'function') {
+      const res = await this.plugin.openSourceEntry({
+        sourceId: this._resolveSourceId(clean),
+        notePath: clean,
+        preferNoteShell: false,
+      });
+      if (res && !res.ok) new Notice(res.message || '找不到对应笔记。');
+      return;
+    }
+    const item = this.findQueueItem(clean);
     if (item && item.tfile && item.fm && typeof this.plugin.openLearningItem === 'function') {
       await this.plugin.openLearningItem({ tfile: item.tfile, fm: item.fm });
       return;
     }
-    const row = this.findRow(path);
+    const row = this.findRow(clean);
     if (row && typeof this.plugin.openLearningItem === 'function') {
       await this.plugin.openLearningItem(row);
       return;
     }
-    await this.openNote(path);
+    await this.openNote(clean);
   }
 
   async openNote(path) {
-    if (!path) return;
-    const file = this.app.vault.getAbstractFileByPath(path);
+    const clean = normalizeVaultPath(path);
+    if (!clean) return;
+    if (typeof this.plugin.openSourceEntry === 'function') {
+      const res = await this.plugin.openSourceEntry({
+        sourceId: this._resolveSourceId(clean),
+        notePath: clean,
+        preferNoteShell: true,
+      });
+      if (res && !res.ok) new Notice(res.message || '找不到对应笔记。');
+      return;
+    }
+    const file = this.app.vault.getAbstractFileByPath(clean);
     if (!file) {
       new Notice('找不到对应笔记。');
       return;
@@ -294,7 +367,18 @@ class MemoFlowDashboardView extends ItemView {
   }
 
   async openPdf(path) {
-    const file = this.app.vault.getAbstractFileByPath(path);
+    const clean = normalizeVaultPath(path);
+    if (!clean) return;
+    if (typeof this.plugin.openSourceEntry === 'function') {
+      const res = await this.plugin.openSourceEntry({
+        sourceId: this._resolveSourceId(clean),
+        notePath: clean,
+        preferNoteShell: false,
+      });
+      if (res && !res.ok) new Notice(res.message || '找不到对应来源笔记。');
+      return;
+    }
+    const file = this.app.vault.getAbstractFileByPath(clean);
     if (!file) {
       new Notice('找不到对应来源笔记。');
       return;
@@ -303,7 +387,7 @@ class MemoFlowDashboardView extends ItemView {
       await this.plugin.openPdfForSource(file);
       return;
     }
-    await this.openNote(path);
+    await this.openNote(clean);
     if (typeof this.plugin.openPdf === 'function') await this.plugin.openPdf();
   }
 

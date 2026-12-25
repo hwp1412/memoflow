@@ -1,0 +1,50 @@
+filters:
+  and:
+    - type == "card"
+    - status != "dismissed"
+    - or:
+        - mf_is_leech == true
+        - mf_card_lapses >= 8
+
+properties:
+  mf_card_lapses:
+    displayName: 累计遗忘(Lapses)
+  mf_card_reps:
+    displayName: 复习次数
+  mf_card_count:
+    displayName: 子卡数
+  mf_card_due:
+    displayName: 下次到期
+  mf_is_leech:
+    displayName: 顽固错题
+  mf_scheduler:
+    displayName: 调度引擎
+  source:
+    displayName: 所属来源
+  parent:
+    displayName: 父摘录
+  status:
+    displayName: 状态
+
+views:
+  - type: table
+    name: 顽固错题卡片
+    order:
+      - file.name
+      - mf_card_lapses
+      - mf_card_reps
+      - mf_card_count
+      - mf_card_due
+      - mf_is_leech
+      - mf_scheduler
+      - source
+      - parent
+      - status
+    sort:
+      - property: mf_card_lapses
+        direction: DESC
+      - property: mf_card_reps
+        direction: DESC
+    groupBy:
+      property: mf_scheduler
+      direction: ASC

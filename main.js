@@ -321,17 +321,102 @@ function hasProgressAdvanced({
 // Merge independently ranked topics and cards without allowing one type to
 // monopolise the session. This mirrors SuperMemo's mixed topic/item stream
 // while leaving each scheduler responsible for ranking its own material.
-function interleaveLearningItems(items, score = () => 0) {
-  const ranked = items.slice().sort((a, b) => score(b) - score(a));
-  const topics = ranked.filter(item => item.fm?.type !== 'card');
-  const cards = ranked.filter(item => item.fm?.type === 'card');
+// Supports configurable topic/item ratios ('1:1', '1:3', '2:1', 'topics-first',
+// 'cards-first', 'T:C', or { topicRatio, itemRatio, startWith }); defaults to 1:1.
+function interleaveLearningItems(items, score = () => 0, options = undefined) {
+  const list = Array.isArray(items) ? items : [];
+  const ranked = list.slice().sort((a, b) => score(b) - score(a));
+  const topics = ranked.filter(item => item?.fm?.type !== 'card' && item?.type !== 'card');
+  const cards = ranked.filter(item => item?.fm?.type === 'card' || item?.type === 'card');
   if (!topics.length || !cards.length) return ranked;
+
+  let mode = 'ratio';
+  let topicRatio = 1;
+  let itemRatio = 1;
+  let startWith = 'auto';
+
+  const applyPreset = raw => {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean || clean === '1:1' || clean === 'balanced') {
+      mode = 'ratio'; topicRatio = 1; itemRatio = 1; return;
+    }
+    if (clean === '1:3' || clean === 'card-heavy') {
+      mode = 'ratio'; topicRatio = 1; itemRatio = 3; return;
+    }
+    if (clean === '2:1' || clean === 'topic-heavy') {
+      mode = 'ratio'; topicRatio = 2; itemRatio = 1; return;
+    }
+    if (clean === 'topics-first') {
+      mode = 'topics-first'; topicRatio = 1; itemRatio = 0; return;
+    }
+    if (clean === 'cards-first') {
+      mode = 'cards-first'; topicRatio = 0; itemRatio = 1; return;
+    }
+    const match = /^(\d+)\s*:\s*(\d+)$/.exec(clean);
+    if (match) {
+      const t = Number(match[1]);
+      const c = Number(match[2]);
+      if (t === 0 && c > 0) { mode = 'cards-first'; topicRatio = 0; itemRatio = 1; return; }
+      if (c === 0 && t > 0) { mode = 'topics-first'; topicRatio = 1; itemRatio = 0; return; }
+      if (Number.isInteger(t) && t >= 1 && t <= 20 && Number.isInteger(c) && c >= 1 && c <= 20) {
+        mode = 'ratio'; topicRatio = t; itemRatio = c; return;
+      }
+    }
+    throw new RangeError(`Unsupported topic/item ratio preset: ${raw}`);
+  };
+
+  if (options !== undefined && options !== null && options !== '') {
+    if (typeof options === 'string') {
+      applyPreset(options);
+    } else if (typeof options === 'object' && !Array.isArray(options)) {
+      if (options.startWith === 'topic' || options.startWith === 'card' || options.startWith === 'score') {
+        startWith = options.startWith;
+      }
+      if (typeof options.preset === 'string' && options.preset.trim()) {
+        applyPreset(options.preset);
+      } else if (typeof options.ratio === 'string' && options.ratio.trim()) {
+        applyPreset(options.ratio);
+      } else if (options.mode === 'topics-first' || options.mode === 'cards-first') {
+        applyPreset(options.mode);
+      } else if (options.topicRatio != null || options.itemRatio != null) {
+        const t = options.topicRatio != null ? Number(options.topicRatio) : 1;
+        const c = options.itemRatio != null ? Number(options.itemRatio) : 1;
+        if (t === 0 && c > 0) { mode = 'cards-first'; topicRatio = 0; itemRatio = 1; }
+        else if (c === 0 && t > 0) { mode = 'topics-first'; topicRatio = 1; itemRatio = 0; }
+        else if (Number.isInteger(t) && t >= 1 && t <= 20 && Number.isInteger(c) && c >= 1 && c <= 20) {
+          mode = 'ratio'; topicRatio = t; itemRatio = c;
+        } else {
+          throw new RangeError('topicRatio and itemRatio must be integers between 1 and 20');
+        }
+      }
+    } else {
+      throw new RangeError('topic/item ratio options must be a string preset or plain object');
+    }
+  }
+
+  if (mode === 'topics-first') return topics.concat(cards);
+  if (mode === 'cards-first') return cards.concat(topics);
+
   const out = [];
-  let next = score(cards[0]) > score(topics[0]) ? 'card' : 'topic';
+  let next;
+  if (startWith === 'topic' || startWith === 'card') {
+    next = startWith;
+  } else if (startWith === 'score' || (topicRatio === 1 && itemRatio === 1)) {
+    next = score(cards[0]) > score(topics[0]) ? 'card' : 'topic';
+  } else {
+    next = 'topic';
+  }
   while (topics.length || cards.length) {
     const primary = next === 'card' ? cards : topics;
-    const fallback = next === 'card' ? topics : cards;
-    out.push((primary.length ? primary : fallback).shift());
+    const quota = next === 'card' ? itemRatio : topicRatio;
+    if (primary.length) {
+      const take = Math.min(quota, primary.length);
+      for (let i = 0; i < take; i += 1) out.push(primary.shift());
+    } else {
+      const fallback = next === 'card' ? topics : cards;
+      while (fallback.length) out.push(fallback.shift());
+      break;
+    }
     next = next === 'card' ? 'topic' : 'card';
   }
   return out;
@@ -394,6 +479,7 @@ const DEFAULT_SETTINGS = {
     default_tag_filter: '',
     sort_key: 'urgency',
     mix_cards: true,
+    topic_item_ratio: '1:1',
   },
   inline_cards: {
     enabled: true,
@@ -2547,6 +2633,7 @@ class IncrementalReadingPlugin extends Plugin {
       if (!isPathInIRCollection(this.settings, file.path)) return;
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(file.path);
+      this._cardSchedulerRegistry?.invalidateCache?.(file.path);
       if (getFm(this.app, file)?.type === 'card') this.duePoolCache = null;
     }));
     this.registerEvent(this.app.vault.on('create', file => {
@@ -2555,6 +2642,7 @@ class IncrementalReadingPlugin extends Plugin {
     this.registerEvent(this.app.vault.on('delete', file => {
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(file.path);
+      this._cardSchedulerRegistry?.invalidateCache?.(file.path);
       if (this.pendingSpacedRepetitionReview?.path === file.path) this.pendingSpacedRepetitionReview = null;
       if (isPathInIRCollection(this.settings, file?.path)) this._invalidateIRCollection(true);
     }));
@@ -2563,6 +2651,8 @@ class IncrementalReadingPlugin extends Plugin {
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(oldPath);
       this.cardScheduleSignatures.delete(file.path);
+      this._cardSchedulerRegistry?.invalidateCache?.(oldPath);
+      this._cardSchedulerRegistry?.invalidateCache?.(file.path);
       if (this.pendingSpacedRepetitionReview?.path === oldPath) this.pendingSpacedRepetitionReview.path = file.path;
       if (isPathInIRCollection(this.settings, oldPath)
           || isPathInIRCollection(this.settings, file?.path)) this._invalidateIRCollection(true);
@@ -2823,9 +2913,39 @@ class IncrementalReadingPlugin extends Plugin {
     while (this.app.vault.getAbstractFileByPath(`${folder}/${name}.md`)) {
       name = `${safeParent} - Card ${++cardNum}`;
     }
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const allocUuid = () => {
+      if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+        return globalThis.crypto.randomUUID().toLowerCase();
+      }
+      const bytes = new Uint8Array(16);
+      if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+        globalThis.crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+      }
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    };
+    const mfId = allocUuid();
+    const anchorId = mfId.replace(/-/g, '').slice(0, 8);
+    const parentFm = getFm(this.app, parentFile);
+    const parentMfId = parentFm && typeof parentFm.mf_id === 'string' && uuidRe.test(parentFm.mf_id)
+      ? parentFm.mf_id.toLowerCase()
+      : null;
+    const rootMfId = parentFm && typeof parentFm.mf_root_id === 'string' && uuidRe.test(parentFm.mf_root_id)
+      ? parentFm.mf_root_id.toLowerCase()
+      : parentMfId;
+    const extraHasKey = key => Array.isArray(extraFrontmatter)
+      && extraFrontmatter.some(line => new RegExp(`^['"]?${key}['"]?\\s*:`).test(String(line || '').trim()));
     const fm = [
       '---',
       'type: card',
+      ...(extraHasKey('mf_id') ? [] : [`mf_id: ${mfId}`]),
+      ...(extraHasKey('mf_parent_id') ? [] : [`mf_parent_id: ${parentMfId || 'null'}`]),
+      ...(extraHasKey('mf_root_id') ? [] : [`mf_root_id: ${rootMfId || 'null'}`]),
       `source: ${JSON.stringify(`[[${parentTitle}]]`)}`,
       `date_added: ${todayDateString(this.settings)}`,
       `card_format: ${format}`,
@@ -2839,11 +2959,14 @@ class IncrementalReadingPlugin extends Plugin {
       '---',
       '',
     ];
+    const body = this._spacedRepetitionBody(format, question, answer);
+    const hasAnchor = /<!--\s*mf-cid:[a-z0-9][a-z0-9_=-]{7,63}\s*-->/i.test(body);
+    const anchoredBody = hasAnchor ? body : `${body.trimEnd()}\n<!--mf-cid:${anchorId}-->\n`;
     const file = await this.app.vault.create(
       `${folder}/${name}.md`,
-      fm.join('\n') + this._spacedRepetitionBody(format, question, answer)
+      fm.join('\n') + anchoredBody
     );
-    return { file, name };
+    return { file, name, mfId, anchorId };
   }
 
   _legacyCardFiles() {
@@ -3003,6 +3126,18 @@ class IncrementalReadingPlugin extends Plugin {
 
   openUserGuide() {}
 
+  getCardSchedulerRegistry() {
+    if (!this._cardSchedulerRegistry) {
+      const { createCardSchedulerRegistry } = require('./src/cards/index.js');
+      this._cardSchedulerRegistry = createCardSchedulerRegistry({ plugin: this });
+    }
+    return this._cardSchedulerRegistry;
+  }
+
+  getActiveCardScheduler() {
+    return this.getCardSchedulerRegistry().getActive();
+  }
+
   isSpacedRepetitionReady() {
     const commands = this.app.commands.listCommands?.() || [];
     const ids = new Set(commands.map(command => command.id));
@@ -3012,7 +3147,8 @@ class IncrementalReadingPlugin extends Plugin {
   runSetupCheck() {
     const issues = [];
     const notes = [];
-    if (!this.isSpacedRepetitionReady()) issues.push('Enable Spaced Repetition for card review.');
+    const cardScheduler = this.getActiveCardScheduler();
+    if (!cardScheduler || !cardScheduler.isReady()) issues.push('Enable Spaced Repetition for card review.');
     const vaultPaths = [
       ['Sources', this.sourcesFolder()],
       ['Extracts', this.extractsFolder()],
@@ -3109,6 +3245,7 @@ class IncrementalReadingPlugin extends Plugin {
     this.irRowsCache = null;
     this.treeIndexCache = null;
     this.duePoolCache = null;
+    this._cardSchedulerRegistry?.invalidateCache?.();
     this.irCollectionRevision++;
   }
 
@@ -3132,16 +3269,17 @@ class IncrementalReadingPlugin extends Plugin {
   }
 
   async _cardIsDue(file, today) {
-    const dateKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const base = today instanceof Date ? today : todayDate();
+    const dateKey = `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`;
+    const scheduler = this.getActiveCardScheduler();
+    if (!scheduler || !scheduler.isReady()) return false;
     const key = `${dateKey}:${file.stat?.mtime || 0}:${file.stat?.size || 0}`;
+    const cacheKey = `${scheduler.id}:${key}`;
     const cached = this.cardDueCache.get(file.path);
-    if (cached?.key === key) return cached.promise;
+    if (file.stat && cached?.key === cacheKey) return cached.promise;
 
-    const promise = this.app.vault.cachedRead(file).then(content => {
-      this.cardScheduleSignatures.set(file.path, spacedRepetitionScheduleSignature(content));
-      return spacedRepetitionCardIsDue(content, today);
-    });
-    this.cardDueCache.set(file.path, { key, promise });
+    const promise = scheduler.isNoteDue(file, dateKey);
+    if (file.stat) this.cardDueCache.set(file.path, { key: cacheKey, promise });
     try {
       return await promise;
     } catch (error) {
@@ -3156,15 +3294,18 @@ class IncrementalReadingPlugin extends Plugin {
     const today = todayDate();
     const active = this.app.workspace.getActiveFile();
     const dateKey = todayDateString(this.settings);
+    const isoToday = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(today, 'YYYY-MM-DD');
     const mode = this._mfUs1EffectiveMode();
+    const cardScheduler = this.getActiveCardScheduler();
+    const mixCards = this.settings.queue.mix_cards !== false;
+    const cardsReady = mixCards && Boolean(cardScheduler && cardScheduler.isReady());
+
     if (mode === 'unified') {
-      // Unified pool: canonical mf_* projection only; cards keep their SR path.
-      // The projector expects an ISO date; the display format (e.g. DD-MM-YYYY)
-      // must never be passed here or every queue build fails with
-      // "MF-US-1 队列投影失败" (real-device finding).
+      // Unified pool: canonical mf_* projection for topics; cards routed via CardScheduler.
       const { buildUnifiedQueue } = require('./src/integration/unified-queue-source.js');
       const rows = this.getIRRows();
-      const isoToday = this._mfUs1IsoToday();
       let source;
       try {
         source = buildUnifiedQueue({ rows, mode, today: isoToday, dateFormat: 'YYYY-MM-DD', config: this.settings.queueConfig || undefined });
@@ -3178,31 +3319,44 @@ class IncrementalReadingPlugin extends Plugin {
       const byPath = new Map(rows.map(row => [row.tfile.path, row]));
       const topics = (source.queue.selected || []).map(item => byPath.get(item.path)).filter(Boolean);
       const cards = [];
-      if (this.settings.queue.mix_cards !== false && this.isSpacedRepetitionReady()) {
-        const cardRows = rows.filter(row => row.fm && row.fm.type === 'card');
-        const dueCards = await filterAsyncConcurrent(cardRows, async item => this._cardIsDue(item.tfile, today));
-        cards.push(...dueCards);
+      if (cardsReady) {
+        const dueCardItems = await cardScheduler.listDueCards(isoToday, { rows });
+        const seenCardPaths = new Set();
+        for (const entry of dueCardItems) {
+          if (!entry?.filePath || seenCardPaths.has(entry.filePath)) continue;
+          seenCardPaths.add(entry.filePath);
+          const row = byPath.get(entry.filePath);
+          if (row) cards.push(row);
+        }
       }
       const pool = topics.concat(cards);
       return skipCurrent && active ? pool.filter(item => item.tfile.path !== active.path) : pool;
     }
-    const mixCards = this.settings.queue.mix_cards !== false;
-    const srReady = mixCards && this.isSpacedRepetitionReady();
-    const key = `${dateKey}:${this.irCollectionRevision}:${mixCards}:${srReady}`;
+
+    const schedulerId = cardScheduler ? cardScheduler.id : 'none';
+    const key = `${dateKey}:${this.irCollectionRevision}:${mixCards}:${schedulerId}:${cardsReady}`;
     if (this.duePoolCache?.key !== key) {
       const promise = (async () => {
-        const candidates = [];
-        for (const { tfile: f, fm } of this.getIRRows()) {
-          if (!isActiveIR(fm)) continue;
-          if (fm.type === 'card') {
-            if (!srReady) continue;
-          } else if (!isDue(fm, today, this.settings)) continue;
-          candidates.push({ tfile: f, fm });
+        const rows = this.getIRRows();
+        const byPath = new Map(rows.map(row => [row.tfile.path, row]));
+        const topics = [];
+        for (const { tfile: f, fm } of rows) {
+          if (!isActiveIR(fm) || fm.type === 'card') continue;
+          if (!isDue(fm, today, this.settings)) continue;
+          topics.push({ tfile: f, fm });
         }
-        return filterAsyncConcurrent(candidates, async item => {
-          if (item.fm.type !== 'card') return true;
-          return this._cardIsDue(item.tfile, today);
-        });
+        const cards = [];
+        if (cardsReady) {
+          const dueCardItems = await cardScheduler.listDueCards(isoToday, { rows });
+          const seenCardPaths = new Set();
+          for (const entry of dueCardItems) {
+            if (!entry?.filePath || seenCardPaths.has(entry.filePath)) continue;
+            seenCardPaths.add(entry.filePath);
+            const row = byPath.get(entry.filePath);
+            if (row) cards.push({ tfile: row.tfile, fm: row.fm });
+          }
+        }
+        return topics.concat(cards);
       })();
       this.duePoolCache = { key, promise };
       promise.catch(() => {
@@ -3229,6 +3383,11 @@ class IncrementalReadingPlugin extends Plugin {
     }
     if (paths === null) return null;
     const today = todayDate();
+    const isoToday = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(today, 'YYYY-MM-DD');
+    const cardScheduler = this.getActiveCardScheduler();
+    const cardsReady = this.settings.queue.mix_cards !== false && Boolean(cardScheduler && cardScheduler.isReady());
     const candidates = [];
     const seen = new Set();
     for (const p of paths) {
@@ -3240,7 +3399,7 @@ class IncrementalReadingPlugin extends Plugin {
       if (!isActiveIR(f)) continue;
       if (f.last_reviewed === todayStr) continue;
       if (f.type === 'card') {
-        if (this.settings.queue.mix_cards === false || !this.isSpacedRepetitionReady()) continue;
+        if (!cardsReady) continue;
       } else if (this._mfUs1EffectiveMode() === 'unified') {
         // Authoritative filter: the snapshot entry must still be a migrated,
         // writable topic. Do not re-filter with the legacy next_review date.
@@ -3252,8 +3411,8 @@ class IncrementalReadingPlugin extends Plugin {
     }
     return filterAsyncConcurrent(candidates, async item => {
       if (item.fm.type !== 'card') return true;
-      return this._cardIsDue(item.tfile, today);
-    });
+      return cardScheduler.isNoteDue(item.tfile, isoToday, { fm: item.fm });
+    }, 8);
   }
 
   async persistSessionSnapshot(queue) {
@@ -3282,7 +3441,8 @@ class IncrementalReadingPlugin extends Plugin {
     if (this.settings.queue.mix_cards === false) {
       return pool.filter(item => item.fm.type !== 'card').sort((a, b) => urgency(b.fm, today, this.settings) - urgency(a.fm, today, this.settings));
     }
-    return topicCore.interleaveLearningItems(pool, item => urgency(item.fm, today, this.settings));
+    const ratio = this.settings?.queue?.topic_item_ratio || '1:1';
+    return topicCore.interleaveLearningItems(pool, item => urgency(item.fm, today, this.settings), ratio);
   }
 
   async consumeSessionItem(path, { background = false } = {}) {

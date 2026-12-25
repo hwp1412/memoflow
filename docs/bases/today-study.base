@@ -1,0 +1,64 @@
+filters:
+  and:
+    - status == "active"
+    - or:
+        - and:
+            - or:
+                - type == "source"
+                - type == "extract"
+            - or:
+                - and:
+                    - mf_ideal_due <= today()
+                    - or:
+                        - "!mf_not_before"
+                        - mf_not_before <= today()
+                - and:
+                    - "!mf_ideal_due"
+                    - next_review <= today()
+        - and:
+            - type == "card"
+            - mf_card_due <= today()
+
+formulas:
+  effective_due: 'if(type == "card", mf_card_due, if(mf_not_before && mf_not_before > mf_ideal_due, mf_not_before, mf_ideal_due || next_review))'
+
+properties:
+  type:
+    displayName: 类型
+  priority:
+    displayName: 优先级
+  status:
+    displayName: 状态
+  mf_ideal_due:
+    displayName: 理想到期
+  mf_not_before:
+    displayName: 行政延期至
+  mf_card_due:
+    displayName: 卡片到期
+  review_count:
+    displayName: 评阅次数
+  source:
+    displayName: 来源
+
+views:
+  - type: table
+    name: 今日学习队列
+    order:
+      - file.name
+      - type
+      - priority
+      - formula.effective_due
+      - mf_ideal_due
+      - mf_not_before
+      - mf_card_due
+      - review_count
+      - source
+      - status
+    sort:
+      - property: priority
+        direction: ASC
+      - property: mf_ideal_due
+        direction: ASC
+    groupBy:
+      property: type
+      direction: ASC

@@ -2,6 +2,9 @@
 
 const { addCalendarDays, isValidDateString } = require('../scheduling/dates.js');
 const { STATES } = require('./fsrs-engine.js');
+const { extractNoteMfId } = require('./card-parser.js');
+const { resolveCardIdentifiers, readCardStateFromStore } = require('../data/card.js');
+const { normalizeUuid, normalizeVaultPath } = require('../data/identity-index.js');
 
 const SR_COMMENT_BLOCK_RE = /<!--\s*SR:([\s\S]*?)-->/gi;
 const SR_ENTRY_RE = /!(\d{4}-\d{2}-\d{2}),(\d+),(\d+)/g;
@@ -56,24 +59,108 @@ function srEntryToFsrsState(entry) {
   };
 }
 
-function seedFsrsStoreFromNote({ filePath, content, subCards = [], store = {} } = {}) {
+function resolveCompatStoreKey({ noteMfId = null, filePath = '', subCard = null, store = {}, preferStableUid = true } = {}) {
+  const ids = resolveCardIdentifiers({ noteMfId, filePath, subCard });
+  const existing = readCardStateFromStore(store, { noteMfId, filePath, subCard });
+  const targetKey = (preferStableUid && ids.cardUid)
+    ? ids.cardUid
+    : (ids.legacyKey || ids.rawLegacyKey || ids.primaryId);
+  return {
+    targetKey,
+    existingKey: existing.matchedKey,
+    hasExisting: existing.found,
+    isLegacyMatch: existing.isLegacyMatch,
+    identifiers: ids,
+  };
+}
+
+function seedFsrsStoreFromNote({
+  filePath,
+  noteMfId = null,
+  content,
+  subCards = [],
+  store = {},
+  preferStableUid = true,
+} = {}) {
   const nextStore = { ...(store && typeof store === 'object' ? store : {}) };
+  const resolvedNoteMfId = normalizeUuid(noteMfId) || extractNoteMfId(content);
   const entries = parseSrComments(content);
   let imported = 0;
-  for (let i = 0; i < subCards.length && i < entries.length; i++) {
+  const importedKeys = [];
+
+  for (let i = 0; i < subCards.length; i += 1) {
     const subCard = subCards[i];
-    const cardId = `${filePath}#${subCard.key}`;
-    if (nextStore[cardId]) continue;
-    const state = srEntryToFsrsState(entries[i]);
+    const entry = (Array.isArray(subCard.srEntries) && subCard.srEntries.length > 0)
+      ? subCard.srEntries[0]
+      : entries[i];
+    if (!entry) continue;
+
+    const resolved = resolveCompatStoreKey({
+      noteMfId: resolvedNoteMfId,
+      filePath,
+      subCard,
+      store: nextStore,
+      preferStableUid,
+    });
+    if (resolved.hasExisting || !resolved.targetKey) continue;
+
+    const state = srEntryToFsrsState(entry);
     if (!state) continue;
-    nextStore[cardId] = state;
+    nextStore[resolved.targetKey] = state;
     imported += 1;
+    importedKeys.push(resolved.targetKey);
   }
-  return { imported, entries, store: nextStore };
+
+  return { imported, importedKeys, entries, noteMfId: resolvedNoteMfId, store: nextStore };
+}
+
+function migrateLegacyStoreKeysForNote({
+  filePath,
+  noteMfId,
+  subCards = [],
+  store = {},
+  removeLegacyKeys = true,
+} = {}) {
+  const normMfId = normalizeUuid(noteMfId);
+  const normPath = normalizeVaultPath(filePath);
+  const nextStore = { ...(store && typeof store === 'object' ? store : {}) };
+  if (!normMfId || !normPath) {
+    return { migrated: 0, skipped: 0, mappings: [], store: nextStore };
+  }
+
+  let migrated = 0;
+  let skipped = 0;
+  const mappings = [];
+
+  for (const subCard of Array.isArray(subCards) ? subCards : []) {
+    const ids = resolveCardIdentifiers({ noteMfId: normMfId, filePath: normPath, subCard });
+    if (!ids.cardUid) continue;
+    const legacyCandidates = [ids.legacyKey, ids.rawLegacyKey, `${filePath}#${ids.legacySubKey}`].filter(Boolean);
+    const matchedLegacy = legacyCandidates.find(k => Object.prototype.hasOwnProperty.call(nextStore, k));
+    if (!matchedLegacy) continue;
+
+    if (Object.prototype.hasOwnProperty.call(nextStore, ids.cardUid)) {
+      skipped += 1;
+      continue;
+    }
+    const clonedState = nextStore[matchedLegacy] && typeof nextStore[matchedLegacy] === 'object'
+      ? JSON.parse(JSON.stringify(nextStore[matchedLegacy]))
+      : nextStore[matchedLegacy];
+    nextStore[ids.cardUid] = clonedState;
+    if (removeLegacyKeys) {
+      delete nextStore[matchedLegacy];
+    }
+    migrated += 1;
+    mappings.push({ fromKey: matchedLegacy, toKey: ids.cardUid, subCardId: ids.subCardId });
+  }
+
+  return { migrated, skipped, mappings, store: nextStore };
 }
 
 module.exports = {
   parseSrComments,
   srEntryToFsrsState,
+  resolveCompatStoreKey,
   seedFsrsStoreFromNote,
+  migrateLegacyStoreKeysForNote,
 };

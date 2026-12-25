@@ -2,14 +2,101 @@
 
 const LOCATOR_KINDS = Object.freeze(['md', 'pdf', 'epub', 'media', 'html']);
 
-function cleanVaultPath(value) {
+function fallbackNormalizePath(value) {
+  let s = String(value == null ? '' : value).trim();
+  if (!s) return '';
+  s = s.replace(/\\/g, '/');
+  s = s.replace(/\/+/g, '/');
+  s = s.replace(/^(?:\.\/)+/, '');
+  s = s.replace(/^\/+|\/+$/g, '');
+  if (!s) return '';
+  const parts = [];
+  for (const part of s.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop();
+      else parts.push(part);
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts.join('/');
+}
+
+let obsidianLookupResolved = false;
+let cachedObsidianNormalizePath = null;
+
+function resolveObsidianNormalizePath(injected) {
+  if (typeof injected === 'function') return injected;
+  if (obsidianLookupResolved) return cachedObsidianNormalizePath;
+  obsidianLookupResolved = true;
+  try {
+    const obsidian = require('obsidian');
+    if (obsidian && typeof obsidian.normalizePath === 'function') {
+      cachedObsidianNormalizePath = obsidian.normalizePath;
+    }
+  } catch {
+    cachedObsidianNormalizePath = null;
+  }
+  return cachedObsidianNormalizePath;
+}
+
+function stripVaultPathSyntax(value) {
   let s = String(value == null ? '' : value).trim();
   if (!s) return '';
   s = s.replace(/^['"]|['"]$/g, '').trim();
   s = s.replace(/^\[\[|\]\]$/g, '');
   s = s.split('|')[0];
   s = s.split('#')[0];
-  return s.trim().replace(/^\/+/, '');
+  return s.trim();
+}
+
+function normalizeVaultPath(value, options = {}) {
+  const stripped = stripVaultPathSyntax(value);
+  if (!stripped) return '';
+  const obsNormalize = resolveObsidianNormalizePath(options.normalizePath);
+  if (obsNormalize) {
+    try {
+      const normalized = String(obsNormalize(stripped) || '').trim();
+      if (!normalized || normalized === '/') return '';
+      return fallbackNormalizePath(normalized);
+    } catch {
+      return fallbackNormalizePath(stripped);
+    }
+  }
+  return fallbackNormalizePath(stripped);
+}
+
+function cleanVaultPath(value, options = {}) {
+  return normalizeVaultPath(value, options);
+}
+
+function createOpenResult({
+  ok = false,
+  kind = 'unknown',
+  mode = ok ? 'note-shell' : 'failed',
+  sourceId = null,
+  notePath = null,
+  targetPath = null,
+  locator = null,
+  usedFallback = false,
+  code = ok ? 'OK' : 'OPEN_FAILED',
+  message = null,
+  diagnostics = [],
+} = {}) {
+  return {
+    ok: Boolean(ok),
+    kind: String(kind || 'unknown'),
+    mode: String(mode || (ok ? 'note-shell' : 'failed')),
+    sourceId: sourceId ? String(sourceId) : null,
+    notePath: notePath ? normalizeVaultPath(notePath) || null : null,
+    targetPath: targetPath ? normalizeVaultPath(targetPath) || null : null,
+    locator: locator ? normalizeLocator(locator) : null,
+    usedFallback: Boolean(usedFallback),
+    code: code ? String(code) : null,
+    message: message ? String(message) : null,
+    diagnostics: Array.isArray(diagnostics) ? diagnostics.slice() : [],
+  };
 }
 
 function positiveInt(value) {
@@ -32,7 +119,7 @@ function formatClock(seconds) {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-function normalizeLocator(raw) {
+function normalizeLocator(raw, options = {}) {
   if (!raw || typeof raw !== 'object') return null;
   const kind = String(raw.kind || '').trim().toLowerCase();
   if (!LOCATOR_KINDS.includes(kind)) return null;
@@ -40,7 +127,7 @@ function normalizeLocator(raw) {
   if (kind === 'pdf') {
     return {
       kind: 'pdf',
-      path: cleanVaultPath(raw.path) || null,
+      path: normalizeVaultPath(raw.path, options) || null,
       page: positiveInt(raw.page) || 1,
       selection: raw.selection ? String(raw.selection).trim() : null,
       rects: raw.rects ? String(raw.rects).trim() : null,
@@ -49,9 +136,9 @@ function normalizeLocator(raw) {
   if (kind === 'epub') {
     return {
       kind: 'epub',
-      path: cleanVaultPath(raw.path) || null,
+      path: normalizeVaultPath(raw.path, options) || null,
       cfi: raw.cfi ? String(raw.cfi).trim() : null,
-      chapter: raw.chapter ? String(raw.chapter).trim() : null,
+      chapter: raw.chapter != null && raw.chapter !== '' ? String(raw.chapter).trim() : null,
       quote: raw.quote ? String(raw.quote).trim() : null,
     };
   }
@@ -60,7 +147,7 @@ function normalizeLocator(raw) {
     const endSec = nonNegNumber(raw.endSec);
     return {
       kind: 'media',
-      path: cleanVaultPath(raw.path) || null,
+      path: normalizeVaultPath(raw.path, options) || null,
       url: raw.url ? String(raw.url).trim() : null,
       startSec: startSec == null ? 0 : startSec,
       endSec: endSec != null && (startSec == null || endSec >= startSec) ? endSec : null,
@@ -70,7 +157,7 @@ function normalizeLocator(raw) {
   if (kind === 'html') {
     return {
       kind: 'html',
-      path: cleanVaultPath(raw.path) || null,
+      path: normalizeVaultPath(raw.path, options) || null,
       url: raw.url ? String(raw.url).trim() : null,
       selector: raw.selector ? String(raw.selector).trim() : null,
       quote: raw.quote ? String(raw.quote).trim() : null,
@@ -83,12 +170,12 @@ function normalizeLocator(raw) {
   };
 }
 
-function locatorFromFrontmatter(fm) {
-  if (!fm || typeof fm !== 'object') return normalizeLocator({ kind: 'md' });
+function locatorFromFrontmatter(fm, options = {}) {
+  if (!fm || typeof fm !== 'object') return normalizeLocator({ kind: 'md' }, options);
   const sourceType = String(fm.source_type || '').trim().toLowerCase();
 
   if (fm.pdf_vault_path || fm.pdf_path || fm.sioyek_path || sourceType === 'pdf') {
-    const path = cleanVaultPath(fm.pdf_vault_path || fm.pdf_path || fm.sioyek_path);
+    const path = normalizeVaultPath(fm.pdf_vault_path || fm.pdf_path || fm.sioyek_path, options);
     const page = positiveInt(fm.read_point) || positiveInt(fm.page) || positiveInt(fm.page_start) || 1;
     return normalizeLocator({
       kind: 'pdf',
@@ -96,56 +183,58 @@ function locatorFromFrontmatter(fm) {
       page,
       selection: fm.pdf_selection || null,
       rects: fm.pdf_rects || null,
-    });
+    }, options);
   }
 
   if (fm.epub_vault_path || fm.epub_path || sourceType === 'epub') {
-    const path = cleanVaultPath(fm.epub_vault_path || fm.epub_path);
+    const path = normalizeVaultPath(fm.epub_vault_path || fm.epub_path, options);
     return normalizeLocator({
       kind: 'epub',
       path: path || null,
       cfi: fm.epub_cfi || null,
-      chapter: fm.chapter || null,
-      quote: null,
-    });
+      chapter: fm.chapter != null ? fm.chapter : (fm.epub_chapter != null ? String(fm.epub_chapter) : null),
+      quote: fm.epub_quote || null,
+    }, options);
   }
 
   if (
     fm.video_path
     || fm.audio_path
     || fm.video_url
+    || fm.audio_url
     || sourceType === 'video'
     || sourceType === 'youtube'
     || sourceType === 'audio'
+    || sourceType === 'media'
     || fm.read_point_seconds != null
   ) {
-    const path = cleanVaultPath(fm.video_path || fm.audio_path);
+    const path = normalizeVaultPath(fm.video_path || fm.audio_path, options);
     return normalizeLocator({
       kind: 'media',
       path: path || null,
-      url: fm.video_url || null,
+      url: fm.video_url || fm.audio_url || null,
       startSec: nonNegNumber(fm.read_point_seconds) ?? 0,
       endSec: nonNegNumber(fm.clip_end_seconds),
       cueId: fm.cue_id || null,
-    });
+    }, options);
   }
 
   if (fm.html_vault_path || fm.html_path || sourceType === 'html') {
-    const path = cleanVaultPath(fm.html_vault_path || fm.html_path);
+    const path = normalizeVaultPath(fm.html_vault_path || fm.html_path, options);
     return normalizeLocator({
       kind: 'html',
       path: path || null,
       url: fm.source_url || null,
       selector: fm.html_selector || null,
       quote: null,
-    });
+    }, options);
   }
 
   return normalizeLocator({
     kind: 'md',
     line: positiveInt(fm.read_point_line),
     quote: null,
-  });
+  }, options);
 }
 
 function formatLocatorBadge(locator, fm = null) {
@@ -196,7 +285,11 @@ function buildExtractCitationForLocator({ sourceTitle, locator } = {}) {
 
 module.exports = {
   LOCATOR_KINDS,
+  fallbackNormalizePath,
+  normalizeVaultPath,
   cleanVaultPath,
+  createOpenResult,
+  formatClock,
   normalizeLocator,
   locatorFromFrontmatter,
   formatLocatorBadge,

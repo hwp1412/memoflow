@@ -28,7 +28,9 @@ const batchOps = require('./data/batch-ops.js');
 const neuralReview = require('./data/neural-review.js');
 const durationCalibration = require('./data/duration-calibration.js');
 const vaultMigration = require('./data/vault-migration.js');
+const { EntityIdentityIndex, createIdentityIndexBridge } = require('./data/identity-index.js');
 const fsrs = require('./fsrs/index.js');
+const { createCardSchedulerRegistry } = require('./cards/index.js');
 const { SpreadPriorityModal } = require('./views/spread-priority-modal.js');
 const { MigrationWizardModal } = require('./views/migration-wizard-modal.js');
 const { RefinePreviewModal } = require('./views/refine-modal.js');
@@ -44,6 +46,9 @@ const cardCore = require('./data/card.js');
 const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
 const { resolveMobilePdfTarget } = require('./platform/pdf.js');
+const { attachObsidianInterop } = require('./integration/obsidian-interop-wiring.js');
+const { attachSuperMemoWiring } = require('./integration/supermemo-wiring.js');
+const { createAnalyticsService } = require('./analytics/dashboard-adapter.js');
 
 const READER_TYPES = new Set(['source', 'extract', 'card']);
 
@@ -57,12 +62,18 @@ class MemoFlowPlugin extends BasePlugin {
     this._epubPageSaveTimers = new Map();
     this._activePdfCropCleanup = null;
     this._activeTopicSession = null;
+    this.identityIndex = new EntityIdentityIndex();
+    this._identityBridge = createIdentityIndexBridge({ app: this.app, plugin: this, index: this.identityIndex });
     this.applyUiTheme();
     this.addSettingTab(new MemoFlowSettingTab(this.app, this));
 
     this.registerView(VIEW_TYPE, leaf => new MemoFlowDashboardView(leaf, this));
     this.registerView(REVIEW_VIEW_TYPE, leaf => new MemoFlowReviewView(leaf, this));
     this.registerView(EPUB_VIEW_TYPE, leaf => new MemoFlowEpubView(leaf, this));
+    this._obsidianInterop = attachObsidianInterop(this);
+    this._superMemoWiring = attachSuperMemoWiring(this);
+    this.getAnalyticsService();
+    this.getCardSchedulerRegistry();
     this.addRibbonIcon('layout-dashboard', 'MemoFlow：学习面板', () => this.openMemoFlow());
     this.addCommand({
       id: 'open-memoflow',
@@ -135,6 +146,11 @@ class MemoFlowPlugin extends BasePlugin {
       callback: () => this.openEpub(),
     });
     this.addCommand({
+      id: 'memoflow-open-source-note-shell',
+      name: '打开当前来源的 Markdown 笔记壳',
+      callback: () => this.openActiveSourceNoteShell?.(),
+    });
+    this.addCommand({
       id: 'memoflow-neural-review',
       name: '开始双链联想复习（Neural Review）',
       callback: () => this.startNeuralReview(),
@@ -196,48 +212,157 @@ class MemoFlowPlugin extends BasePlugin {
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this._syncReadingSurface()));
     this.registerEvent(this.app.workspace.on('layout-change', () => this._syncReadingSurface()));
     if (typeof this.app.metadataCache?.on === 'function') {
-      this.registerEvent(this.app.metadataCache.on('changed', () => this._schedulePdfHighlightSync()));
+      this.registerEvent(this.app.metadataCache.on('changed', file => {
+        this._identityBridge?.onMetadataChanged(file);
+        this._schedulePdfHighlightSync();
+      }));
     }
     if (typeof this.app.vault?.on === 'function') {
-      this.registerEvent(this.app.vault.on('delete', () => this._schedulePdfHighlightSync()));
-      this.registerEvent(this.app.vault.on('rename', () => this._schedulePdfHighlightSync()));
+      this.registerEvent(this.app.vault.on('delete', file => {
+        this._identityBridge?.onDelete(file);
+        this._schedulePdfHighlightSync();
+      }));
+      this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+        this._identityBridge?.onRename(file, oldPath);
+        this._schedulePdfHighlightSync();
+      }));
     }
-    this.app.workspace.onLayoutReady(() => this._syncReadingSurface());
+    this.app.workspace.onLayoutReady(() => {
+      this._identityBridge?.syncFromRows();
+      this._syncReadingSurface();
+    });
+  }
+
+  getAnalyticsService() {
+    if (!this._analyticsService) {
+      const vaultAdapter = this.app?.vault?.adapter
+        && typeof this.app.vault.adapter.read === 'function'
+        && typeof this.app.vault.adapter.write === 'function'
+        ? this.app.vault.adapter
+        : null;
+      const plugin = this;
+      const cardStateStore = {
+        async getCardState(cardId) {
+          const store = plugin._ensureFsrsStore();
+          const val = store[cardId];
+          return val == null ? null : JSON.parse(JSON.stringify(val));
+        },
+        async setCardState(cardId, state) {
+          const store = plugin._ensureFsrsStore();
+          if (state == null) delete store[cardId];
+          else store[cardId] = JSON.parse(JSON.stringify(state));
+        },
+        async deleteCardState(cardId) {
+          const store = plugin._ensureFsrsStore();
+          delete store[cardId];
+        },
+      };
+      this._analyticsService = createAnalyticsService({
+        vaultAdapter,
+        cardStateStore,
+        leechThreshold: this.settings?.cards?.leech_threshold ?? 8,
+        desiredRetention: this.settings?.cards?.desired_retention ?? 0.9,
+      });
+    }
+    return this._analyticsService;
+  }
+
+  async flushAnalyticsEvents() {
+    const svc = this._analyticsService;
+    if (svc?.eventStore && typeof svc.eventStore.flush === 'function') {
+      await svc.eventStore.flush();
+    }
+  }
+
+  _resolveCardFileForProjection({ file = null, filePath = null, noteId = null } = {}) {
+    if (file) return file;
+    const candidatePath = filePath
+      || (noteId && typeof this.identityIndex?.getPath === 'function' ? this.identityIndex.getPath(noteId) : null);
+    if (!candidatePath) return null;
+    if (typeof this._fileByPath === 'function') {
+      const found = this._fileByPath(candidatePath);
+      if (found) return found;
+    }
+    return this.app?.vault?.getAbstractFileByPath?.(candidatePath) || null;
+  }
+
+  _triggerCardNoteProjectionAsync(target = {}) {
+    if (typeof this.syncCardNoteProjection !== 'function') return;
+    const file = this._resolveCardFileForProjection(target);
+    if (!file) return;
+    Promise.resolve(this.syncCardNoteProjection(file)).catch(error => {
+      console.warn('[MemoFlow] async card note projection sync failed', error);
+    });
+  }
+
+  getCardSchedulerRegistry() {
+    if (!this._cardSchedulerRegistry) {
+      this._cardSchedulerRegistry = createCardSchedulerRegistry({ plugin: this });
+      // Agent 2 <-> Agent 4: persist card review/forget events into sharded JSONL log (never data.json).
+      const analyticsHook = this.getAnalyticsService().createCardReviewHook();
+      this._cardSchedulerRegistry.onReviewEvent(event => {
+        Promise.resolve(analyticsHook(event)).catch(error => {
+          console.warn('[MemoFlow] review event log write failed', error);
+        });
+        // Agent 2 <-> Agent 3: async one-way projection of 6 card summary properties (non-blocking).
+        this._triggerCardNoteProjectionAsync({
+          filePath: event?.filePath || null,
+          noteId: event?.noteId || null,
+        });
+      });
+    }
+    return this._cardSchedulerRegistry;
+  }
+
+  getCardParseDiagnostics(filePath = null) {
+    const builtin = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    return typeof builtin?.getParseDiagnostics === 'function'
+      ? builtin.getParseDiagnostics(filePath)
+      : [];
+  }
+
+  getActiveCardScheduler() {
+    return this.getCardSchedulerRegistry().getActive();
+  }
+
+  onCardReviewEvent(listener) {
+    return this.getCardSchedulerRegistry().onReviewEvent(listener);
   }
 
   isSpacedRepetitionReady() {
-    // Upstream checks listCommands(), which hides srs-review-flashcards-in-note
-    // unless a flashcard note is already active. For readiness we only need
-    // both commands to exist; the command itself will validate the active note.
-    const commands = this.app.commands?.commands || {};
-    return Boolean(
-      commands['obsidian-spaced-repetition:srs-review-flashcards']
-      && commands['obsidian-spaced-repetition:srs-review-flashcards-in-note']
-    );
+    return this.getCardSchedulerRegistry().get('spaced-repetition').isReady();
+  }
+
+  _notifyCardSchedulerUnavailable(s) {
+    new Notice(s?.id === 'spaced-repetition'
+      ? '需要先安装并启用 Spaced Repetition 才能复习卡片。'
+      : '当前闪卡调度引擎尚未就绪，请检查设置。');
   }
 
   reviewCards() {
-    if (this.isBuiltInFsrsEnabled()) {
-      return this.openCardReview();
-    }
-    if (!this.isSpacedRepetitionReady()) {
-      new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
+    const scheduler = this.getActiveCardScheduler();
+    if (!scheduler || !scheduler.isReady()) {
+      this._notifyCardSchedulerUnavailable(scheduler);
       return;
+    }
+    if (scheduler.getCapabilities().supportsDirectReview) {
+      return this.openCardReview();
     }
     return super.reviewCards();
   }
 
   async reviewCardsInNote(file = this.app.workspace.getActiveFile()) {
-    if (this.isBuiltInFsrsEnabled()) {
+    const scheduler = this.getActiveCardScheduler();
+    if (!scheduler || !scheduler.isReady()) {
+      this._notifyCardSchedulerUnavailable(scheduler);
+      return;
+    }
+    if (scheduler.getCapabilities().supportsDirectReview) {
       if (!file) {
         new Notice('请先打开一张卡片笔记。');
         return;
       }
       await this._openReviewView('cards', [file.path]);
-      return;
-    }
-    if (!this.isSpacedRepetitionReady()) {
-      new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
       return;
     }
     return super.reviewCardsInNote(file);
@@ -398,6 +523,7 @@ class MemoFlowPlugin extends BasePlugin {
         layer.remove?.();
       }
     }
+    this._obsidianInterop?.dispose?.();
     if (typeof super.onunload === 'function') await super.onunload();
   }
 
@@ -545,7 +671,8 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   _fileByPath(path) {
-    return path ? this.app.vault.getAbstractFileByPath(path) : null;
+    const clean = sourceLocator.normalizeVaultPath(path);
+    return clean ? this.app.vault.getAbstractFileByPath(clean) : null;
   }
 
   _nextSessionTarget(currentPath) {
@@ -665,7 +792,7 @@ class MemoFlowPlugin extends BasePlugin {
         case 'review-card':
           if (fm.type === 'card') {
             if (typeof this.reviewCardsInNote === 'function') await this.reviewCardsInNote(file);
-            else new Notice('卡片复习需要 Spaced Repetition 插件。');
+            else this._notifyCardSchedulerUnavailable(this.getActiveCardScheduler());
           }
           return;
         case 'create-card':
@@ -712,7 +839,9 @@ class MemoFlowPlugin extends BasePlugin {
         case 'grade':
         case 'complete': {
           if (fm.type === 'card') {
-            new Notice('卡片复习由 Spaced Repetition 管理；用「下一项」继续。');
+            const scheduler = this.getActiveCardScheduler();
+            const label = scheduler?.id === 'builtin-fsrs' ? '内置 FSRS' : 'Spaced Repetition';
+            new Notice(`卡片复习由${label}管理；请点击「复习此卡」或用「下一项」继续。`);
             return;
           }
           const graded = await this._gradeTopic(file, fm, this._todayKey());
@@ -917,8 +1046,9 @@ class MemoFlowPlugin extends BasePlugin {
     type.textContent = fm.type === 'source' ? '阅读' : (fm.type === 'card' ? '卡片' : '摘录');
     const hint = document.createElement('span');
     hint.className = 'mf-rb-hint';
+    const cardSchedulerLabel = this.getActiveCardScheduler?.()?.id === 'builtin-fsrs' ? '内置 FSRS' : 'Spaced Repetition';
     hint.textContent = fm.type === 'card'
-      ? '卡片由 Spaced Repetition 评分，完成后点下一项'
+      ? `卡片由 ${cardSchedulerLabel} 评分，完成后点下一项`
       : (fm.type === 'extract' ? '按间隔推进点「评阅并下一项」；已完全消化再点「标记完成」' : '读到这里就评阅并进入下一项');
     main.append(dot, label, sep, type, hint);
 
@@ -980,7 +1110,7 @@ class MemoFlowPlugin extends BasePlugin {
         button.title = title;
       };
       cardDisabled('制卡', '问答卡片不适用；请在摘录/来源中制卡');
-      cardDisabled('完成', '问答卡片由 Spaced Repetition 评分');
+      cardDisabled('完成', `问答卡片由 ${cardSchedulerLabel} 评分`);
     } else {
       addButton('评阅并下一项', 'grade', 'is-primary');
       if (fm.type === 'extract') addButton('标记完成', 'mark-done');
@@ -2253,123 +2383,63 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   _migrationBackupDir() {
-    const id = this.manifest?.id || 'memoflow';
-    return `.obsidian/plugins/${id}/migration-backups`;
+    return vaultMigration.migrationBackupDirFor(this);
   }
 
-  async _readMigrationSnapshots() {
-    const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
-      .filter(row => row?.tfile && (row.fm?.type === 'source' || row.fm?.type === 'extract'));
-    const snapshots = [];
-    for (const row of rows) {
-      const content = await this.app.vault.read(row.tfile);
-      snapshots.push({
-        path: row.tfile.path,
-        basename: row.tfile.basename || row.tfile.path,
-        content,
-        frontmatter: row.fm,
-      });
+  async cleanupOrphanedCardStates(options = {}) {
+    if (!this._identityBridge) {
+      this.identityIndex = this.identityIndex || new EntityIdentityIndex();
+      this._identityBridge = createIdentityIndexBridge({ app: this.app, plugin: this, index: this.identityIndex });
     }
-    return snapshots;
+    return this._identityBridge.cleanupOrphanedCardStates(options);
   }
 
   async previewVaultMigration() {
-    const snapshots = await this._readMigrationSnapshots();
-    const dateFormat = dateCore.normalizeDateFormat(this.settings?.misc?.date_format);
-    return vaultMigration.planVaultMigration({ snapshots, dateFormat });
+    return vaultMigration.previewPluginVaultMigration(this);
   }
 
   async openMigrationWizard() {
     const preview = await this.previewVaultMigration();
-    let lastBackup = null;
-    const backupPath = this.settings?.last_migration_backup_path;
-    if (backupPath && typeof this.app.vault.adapter?.read === 'function') {
-      try {
-        lastBackup = JSON.parse(await this.app.vault.adapter.read(backupPath));
-      } catch {
-        lastBackup = null;
-      }
-    }
+    const lastBackup = await vaultMigration.readLastPluginMigrationBackup(this);
     new MigrationWizardModal(this.app, {
       preview,
       lastBackup,
-      onExecute: plan => this.executeVaultMigration(plan),
+      onExecute: (plan, cardPlan) => this.executeVaultMigration(plan, cardPlan),
       onRollback: () => this.rollbackLastVaultMigration(),
     }).open();
     return preview;
   }
 
-  async executeVaultMigration(plan) {
-    const batchId = `mig-${Date.now()}`;
-    const backupDir = this._migrationBackupDir();
-    const backupPath = `${backupDir}/${batchId}.json`;
-    const adapter = this.app.vault.adapter;
-    const saveBackup = async backup => {
-      if (typeof adapter?.mkdir === 'function') {
-        try { await adapter.mkdir(backupDir); } catch { /* may already exist */ }
-      }
-      await adapter.write(backupPath, JSON.stringify(backup, null, 2));
-      if (!this.settings) this.settings = {};
-      this.settings.last_migration_backup_path = backupPath;
-      if (typeof this.saveSettings === 'function') await this.saveSettings();
-    };
-
-    const result = await vaultMigration.executeControlledMigration({
-      plan,
-      batchId,
-      readFile: async p => {
-        const f = this._fileByPath(p);
-        if (!f) throw new Error(`找不到文件：${p}`);
-        return this.app.vault.read(f);
-      },
-      writeFile: async (p, content) => {
-        const f = this._fileByPath(p);
-        if (!f) throw new Error(`找不到文件：${p}`);
-        await this.app.vault.modify(f, content);
-      },
-      saveBackup,
-    });
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+  async executeVaultMigration(plan, cardPlan = null) {
+    const result = await vaultMigration.executePluginVaultMigration(this, plan, cardPlan);
+    const totalApplied = (result.applied || 0) + (result.cardApplied || 0);
+    const totalConflicts = (result.conflicts || 0) + (result.cardConflicts || 0);
+    const totalFailed = (result.failed || 0) + (result.cardFailed || 0);
+    const storeSuffix = result.storeKeysMigrated ? `，迁移 ${result.storeKeysMigrated} 条 FSRS 进度` : '';
+    const rollbackSuffix = result.rolledBackOnFailure ? '（写入失败，已自动回滚确保无半写入）' : '（备份已保存）';
     new Notice(
-      `迁移完成：已更新 ${result.applied} 篇${result.conflicts ? `，冲突跳过 ${result.conflicts} 篇` : ''}${result.failed ? `，失败 ${result.failed} 篇` : ''}（备份已保存）。`,
+      `迁移完成：已更新 ${totalApplied} 篇${storeSuffix}${totalConflicts ? `，冲突跳过 ${totalConflicts} 篇` : ''}${totalFailed ? `，失败 ${totalFailed} 篇` : ''}${rollbackSuffix}。`,
       9000,
     );
     return result;
   }
 
   async rollbackLastVaultMigration() {
-    const backupPath = this.settings?.last_migration_backup_path;
-    if (!backupPath || typeof this.app.vault.adapter?.read !== 'function') {
+    const outcome = await vaultMigration.rollbackPluginVaultMigration(this);
+    if (outcome.missingBackup) {
       new Notice('没有可回滚的迁移备份记录。', 6000);
       return null;
     }
-    let backup = null;
-    try {
-      backup = JSON.parse(await this.app.vault.adapter.read(backupPath));
-    } catch (error) {
-      new Notice(`读取迁移备份失败：${error.message || '未知错误'}`, 7000);
+    if (outcome.readError) {
+      new Notice(`读取迁移备份失败：${outcome.readError.message || '未知错误'}`, 7000);
       return null;
     }
-    const result = await vaultMigration.rollbackControlledMigration({
-      backup,
-      readFile: async p => {
-        const f = this._fileByPath(p);
-        if (!f) throw new Error(`找不到文件：${p}`);
-        return this.app.vault.read(f);
-      },
-      writeFile: async (p, content) => {
-        const f = this._fileByPath(p);
-        if (!f) throw new Error(`找不到文件：${p}`);
-        await this.app.vault.modify(f, content);
-      },
-    });
-    if (result.conflicts === 0 && result.failed === 0 && this.settings) {
-      delete this.settings.last_migration_backup_path;
-      if (typeof this.saveSettings === 'function') await this.saveSettings();
-    }
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    const result = outcome.result;
+    const totalRestored = (result.restored || 0) + (result.cardRestored || 0);
+    const totalConflicts = (result.conflicts || 0) + (result.cardConflicts || 0) + (result.storeConflicts || 0);
+    const totalFailed = (result.failed || 0) + (result.cardFailed || 0);
     new Notice(
-      `回滚完成：已恢复 ${result.restored} 篇${result.conflicts ? `，保护已修改文件 ${result.conflicts} 篇` : ''}${result.failed ? `，失败 ${result.failed} 篇` : ''}。`,
+      `回滚完成：已恢复 ${totalRestored} 篇${result.storeKeysRestored ? `（含 ${result.storeKeysRestored} 条 FSRS 进度）` : ''}${totalConflicts ? `，保护已修改项 ${totalConflicts} 条` : ''}${totalFailed ? `，失败 ${totalFailed} 篇` : ''}。`,
       9000,
     );
     return result;
@@ -2597,7 +2667,7 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   isBuiltInFsrsEnabled() {
-    return (this.settings?.cards?.engine || 'fsrs') !== 'sr';
+    return this.getCardSchedulerRegistry().getActiveId() === 'builtin-fsrs';
   }
 
   _fsrsConfig() {
@@ -2628,68 +2698,86 @@ class MemoFlowPlugin extends BasePlugin {
 
   async getDueFsrsSubCards(file, todayInput = new Date()) {
     if (!file) return [];
-    const content = await this.app.vault.cachedRead(file).catch(() => '');
-    const sep = this.settings?.spaced_repetition || {};
-    const subCards = fsrs.parser.parseCardNote(content, {
-      multilineCardSeparator: sep.multilineCardSeparator || '?',
-      multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
-    });
-    if (!subCards.length) return [];
-
-    const store = this._ensureFsrsStore();
-    const seeded = fsrs.srCompat.seedFsrsStoreFromNote({
-      filePath: file.path,
-      content,
-      subCards,
-      store,
-    });
-    if (seeded.imported > 0) {
-      this.settings.fsrs_store = seeded.store;
-      if (typeof this.saveSettings === 'function') {
-        Promise.resolve(this.saveSettings()).catch(() => {});
-      }
-    }
-
-    const activeStore = this.settings.fsrs_store;
-    const todayIso = this._fsrsTodayIso(todayInput);
-    const cfg = this._fsrsConfig();
-    const due = [];
-
-    for (const subCard of subCards) {
-      const cardId = `${file.path}#${subCard.key}`;
-      const state = activeStore[cardId] || fsrs.engine.createNewCardState();
-      if (!fsrs.engine.isCardDue(state, todayIso)) continue;
-      due.push({
-        cardId,
-        key: subCard.key,
-        format: subCard.format,
-        front: subCard.front,
-        back: subCard.back,
-        state,
-        isLeech: fsrs.leech.isLeechCard(state, cfg.leechThreshold),
-        previews: fsrs.engine.previewAllRatings(state, todayIso, cfg),
-      });
-    }
-    return due;
+    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    return scheduler.getDueSubCardsForFile(file, this._fsrsTodayIso(todayInput), { includePreviews: true });
   }
 
   async _fsrsCardNoteIsDue(file, todayInput = new Date()) {
-    return (await this.getDueFsrsSubCards(file, todayInput)).length > 0;
+    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    return scheduler.isNoteDue(file, this._fsrsTodayIso(todayInput));
   }
 
   async gradeFsrsSubCard(file, cardId, rating, todayInput = new Date()) {
     if (!file || !cardId) return null;
-    const store = this._ensureFsrsStore();
-    const current = store[cardId] || fsrs.engine.createNewCardState();
-    const todayIso = this._fsrsTodayIso(todayInput);
-    const cfg = this._fsrsConfig();
-    const result = fsrs.engine.scheduleCard(current, rating, todayIso, cfg);
-    store[cardId] = result.card;
-    if (typeof this.saveSettings === 'function') {
-      await this.saveSettings();
+    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    return scheduler.review(cardId, rating, {
+      file,
+      dateIso: this._fsrsTodayIso(todayInput),
+    });
+  }
+
+  async forgetCard(cardId, options = {}) {
+    return this.getActiveCardScheduler().forget(cardId, options);
+  }
+
+  async undoCardReview(eventId, options = {}) {
+    const scheduler = this.getActiveCardScheduler();
+    const analytics = this.getAnalyticsService();
+    await this.flushAnalyticsEvents();
+
+    const targetEventId = eventId ? String(eventId).trim() : null;
+    const targetCardId = options.cardId || options.entityId || null;
+
+    if (analytics?.undoService && (targetEventId || targetCardId)) {
+      const storedEvent = targetEventId
+        ? await analytics.eventStore.getById(targetEventId)
+        : await analytics.eventStore.getLatestEvent(targetCardId, { onlyUndoable: true });
+
+      if (storedEvent) {
+        const undoRes = await analytics.undoReviewById(storedEvent.eventId, options);
+        if (!undoRes?.ok) return undoRes;
+
+        if (typeof scheduler?.markEventUndone === 'function') {
+          scheduler.markEventUndone(storedEvent.eventId, undoRes.undoEvent?.eventId || null);
+        }
+        const resolvedFile = this._resolveCardFileForProjection({
+          file: options.file || null,
+          filePath: options.filePath || null,
+          noteId: storedEvent.noteId || null,
+        });
+        if (typeof scheduler?.invalidateCache === 'function') {
+          scheduler.invalidateCache(resolvedFile?.path || options.filePath || null);
+        }
+        if (typeof this.saveSettings === 'function') {
+          await this.saveSettings();
+        }
+        if (typeof this._invalidateIRCollection === 'function') {
+          this._invalidateIRCollection(false);
+        }
+        this._triggerCardNoteProjectionAsync({
+          file: resolvedFile,
+          filePath: options.filePath || null,
+          noteId: storedEvent.noteId || null,
+        });
+        return {
+          ok: true,
+          eventId: storedEvent.eventId,
+          undoEventId: undoRes.undoEvent?.eventId || null,
+          undoEvent: undoRes.undoEvent || null,
+          cardId: storedEvent.entityId,
+          restoredState: undoRes.restoredState,
+        };
+      }
     }
-    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
-    return result;
+
+    const fallbackRes = await scheduler.undoReview(targetEventId, options);
+    if (fallbackRes?.ok) {
+      this._triggerCardNoteProjectionAsync({
+        file: options.file || null,
+        filePath: options.filePath || null,
+      });
+    }
+    return fallbackRes;
   }
 
   async openCardSourceNote(cardFile) {
@@ -2714,45 +2802,17 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async importSrProgressToFsrs() {
-    const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
-      .filter(row => row?.fm?.type === 'card' && row?.tfile && row.fm.status !== 'done' && row.fm.status !== 'dismissed');
-    const sep = this.settings?.spaced_repetition || {};
-    let store = { ...this._ensureFsrsStore() };
-    let totalImported = 0;
-    let scannedNotes = 0;
-
-    for (const row of rows) {
-      scannedNotes += 1;
-      const content = await this.app.vault.cachedRead(row.tfile).catch(() => '');
-      if (!content) continue;
-      const subCards = fsrs.parser.parseCardNote(content, {
-        multilineCardSeparator: sep.multilineCardSeparator || '?',
-        multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
-      });
-      const res = fsrs.srCompat.seedFsrsStoreFromNote({
-        filePath: row.tfile.path,
-        content,
-        subCards,
-        store,
-      });
-      store = res.store;
-      totalImported += res.imported;
-    }
-
-    this.settings.fsrs_store = store;
-    if (typeof this.saveSettings === 'function') await this.saveSettings();
-    new Notice(`SR 进度导入完成：扫描 ${scannedNotes} 篇卡片笔记，新导入 ${totalImported} 张子卡进度（未修改原笔记）。`, 8000);
-    return { scannedNotes, totalImported };
+    const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    const result = await scheduler.migrateFromLegacy();
+    const upgradedNote = result.upgradedKeys > 0 ? `，升级稳定键 ${result.upgradedKeys} 条` : '';
+    new Notice(`SR 进度导入完成：扫描 ${result.scannedNotes} 篇卡片笔记，新导入 ${result.totalImported} 张子卡进度${upgradedNote}（未修改原笔记）。`, 8000);
+    return { scannedNotes: result.scannedNotes, totalImported: result.totalImported, upgradedKeys: result.upgradedKeys };
   }
 
   async openLeechReview() {
-    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const scheduler = this.getActiveCardScheduler();
     const cfg = this._fsrsConfig();
-    const leeches = fsrs.leech.collectLeechCards({
-      rows,
-      fsrsStore: this._ensureFsrsStore(),
-      threshold: cfg.leechThreshold,
-    });
+    const leeches = await scheduler.listLeeches({ threshold: cfg.leechThreshold });
     if (!leeches.length) {
       new Notice(`当前没有达到阈值（≥${cfg.leechThreshold} 次遗忘）的顽固错题（Leech）。`, 6000);
       return [];
@@ -2764,44 +2824,14 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async openCardReview() {
-    if (this.isBuiltInFsrsEnabled()) {
-      const rows = (typeof this.getIRRows === 'function' ? this.getIRRows() : [])
-        .filter(row => row?.fm?.type === 'card' && row?.tfile && row.fm.status !== 'done' && row.fm.status !== 'dismissed')
-        .slice(0, 500);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const dueFlags = await Promise.all(rows.map(async row => {
-        try { return await this._fsrsCardNoteIsDue(row.tfile, today); } catch { return false; }
-      }));
-      const paths = rows.filter((_row, index) => dueFlags[index]).map(row => row.tfile.path);
-      if (!paths.length) {
-        new Notice('今天没有到期卡片。');
-        return;
-      }
-      await this._openReviewView('cards', paths);
+    const scheduler = this.getActiveCardScheduler();
+    if (!scheduler || !scheduler.isReady()) {
+      this._notifyCardSchedulerUnavailable(scheduler);
       return;
     }
-    if (!this.isSpacedRepetitionReady()) {
-      new Notice('需要先安装并启用 Spaced Repetition 才能复习卡片。');
-      return;
-    }
-    const pool = await this.buildDuePool({ skipCurrent: false });
-    let paths = pool
-      .filter(item => item.fm?.type === 'card' && item.tfile)
-      .map(item => item.tfile.path);
-    if (!paths.length) {
-      // Card review should work even when the mixed reading queue has cards
-      // disabled; fall back to the card rows themselves.
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const rows = this.getIRRows()
-        .filter(row => row.fm?.type === 'card' && row.tfile && row.fm.status !== 'done' && row.fm.status !== 'dismissed')
-        .slice(0, 500);
-      const due = await Promise.all(rows.map(async row => {
-        try { return await this._cardIsDue(row.tfile, today); } catch { return false; }
-      }));
-      paths = rows.filter((row, index) => due[index]).map(row => row.tfile.path);
-    }
+    const todayIso = this._fsrsTodayIso(new Date());
+    const dueCards = await scheduler.listDueCards(todayIso);
+    const paths = Array.from(new Set(dueCards.map(item => item.filePath).filter(Boolean)));
     if (!paths.length) {
       new Notice('今天没有到期卡片。');
       return;
@@ -3094,8 +3124,13 @@ class MemoFlowPlugin extends BasePlugin {
     });
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
     const preview = built.selected.length > 24 ? `${built.selected.slice(0, 24)}…` : built.selected;
-    const srSuffix = this.isSpacedRepetitionReady() ? '' : '（启用 Spaced Repetition 后才能复习）';
-    new Notice(`已生成挖空卡：${created.name} · [${preview}]${srSuffix}`, 6000);
+    const activeScheduler = this.getActiveCardScheduler();
+    const cardSuffix = activeScheduler?.isReady()
+      ? ''
+      : (activeScheduler?.id === 'spaced-repetition'
+        ? '（启用 Spaced Repetition 或切换为内置 FSRS 后才能复习）'
+        : '（闪卡调度引擎未就绪）');
+    new Notice(`已生成挖空卡：${created.name} · [${preview}]${cardSuffix}`, 6000);
     return created;
   }
 
@@ -3124,8 +3159,14 @@ class MemoFlowPlugin extends BasePlugin {
           question: value.question,
           answer: value.answer,
         });
-        const srReady = this.isSpacedRepetitionReady();
-        new Notice(`卡片已创建：${created.name}${srReady ? '' : '（启用 Spaced Repetition 后才能复习）'}`, 6000);
+        const activeScheduler = this.getActiveCardScheduler();
+        const cardReady = Boolean(activeScheduler && activeScheduler.isReady());
+        const suffix = cardReady
+          ? ''
+          : (activeScheduler?.id === 'spaced-repetition'
+            ? '（启用 Spaced Repetition 或切换为内置 FSRS 后才能复习）'
+            : '（闪卡调度引擎未就绪）');
+        new Notice(`卡片已创建：${created.name}${suffix}`, 6000);
         if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
         const leaf = this.app.workspace.getLeaf('tab');
         await leaf.openFile(created.file);

@@ -1,5 +1,7 @@
 'use strict';
 
+const { normalizeVaultPath } = require('./locator.js');
+
 class SourceAdapterRegistry {
   constructor() {
     this._adapters = new Map();
@@ -64,10 +66,13 @@ class SourceAdapterRegistry {
     if (!file) return null;
     const adapter = this.resolveForFile(file, ctx);
     if (!adapter || typeof adapter.resolveTargetFile !== 'function') return null;
+    const fileNorm = normalizeVaultPath(file.path, { normalizePath: ctx.normalizePath });
     for (const row of Array.isArray(rows) ? rows : []) {
       if (row?.fm?.type !== 'source') continue;
       const target = adapter.resolveTargetFile(row.fm, ctx);
-      if (target && target.path === file.path) return row;
+      if (!target) continue;
+      const targetNorm = normalizeVaultPath(target.path, { normalizePath: ctx.normalizePath });
+      if (targetNorm && targetNorm === fileNorm) return row;
     }
     return null;
   }
