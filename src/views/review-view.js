@@ -74,6 +74,7 @@ class MemoFlowReviewView extends ItemView {
 
   async configure({ mode = 'learn', paths = [] } = {}) {
     this._closeSR();
+    this._lastCardReview = null;
     this.mode = mode === 'cards' ? 'cards' : 'learn';
     this.paths = Array.isArray(paths) ? paths.slice() : [];
     this.index = 0;
@@ -674,7 +675,9 @@ class MemoFlowReviewView extends ItemView {
       this.srModal.remove();
       this.srModal = null;
     }
-    document.querySelectorAll('.modal-container.mf-sr-hidden').forEach(node => node.remove());
+    if (typeof document !== 'undefined') {
+      document.querySelectorAll('.modal-container.mf-sr-hidden').forEach(node => node.remove());
+    }
     this.srContent = null;
     this.srCard = null;
     if (this.srNoteLeaf) {

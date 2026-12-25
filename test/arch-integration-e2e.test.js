@@ -263,6 +263,7 @@ test('E2E-1: stable card ID -> rename/move -> FSRS-5.1 review -> JSONL event -> 
 
   // Undo review2 via MemoFlowReviewView.undoLastCardReview() (which calls plugin.undoCardReview -> UndoService + CardScheduler + syncCardNoteProjection).
   const reviewView = new MemoFlowReviewView(app.workspace.getLeaf('tab'), plugin);
+  reviewView.app = app;
   reviewView.paths = [cardFile.path];
   reviewView.index = 1;
   reviewView._lastCardReview = {
@@ -299,6 +300,11 @@ test('E2E-1: stable card ID -> rename/move -> FSRS-5.1 review -> JSONL event -> 
   const undoEv = events.find(e => e.eventType === 'undo' && e.targetEventId === review2.event.eventId);
   assert.ok(undoEv, 'compensating undo event must be logged in JSONL');
   assert.equal(ev2.undoneByEventId, undoEv.eventId);
+
+  // Verify configure() clears stale _lastCardReview when starting a new session.
+  reviewView._lastCardReview = { eventId: 'stale', cardId: 'stale', filePath: 'stale', index: 0 };
+  await reviewView.configure({ mode: 'cards', paths: [] });
+  assert.equal(reviewView._lastCardReview, null);
 
   // Duplicate undo must be rejected cleanly.
   const doubleUndo = await plugin.undoCardReview(review2.event.eventId);
@@ -499,6 +505,20 @@ test('E2E-4: SuperMemo Stage B wiring (Schedule extract/cloze, Task, Ignore, Hig
   assert.ok(hl.markup.includes('key insight'));
   assert.equal(hl.preset.id, 'definition');
 
+  const outlineRes = await plugin.createIncrementalWritingDraft({
+    kind: 'outline',
+    projectTitle: 'SuperMemo Essay',
+    thesis: 'Incremental reading builds durable synthesis.',
+    sections: ['Intro', 'Core Mechanism'],
+    today: '2026-06-01',
+  });
+  assert.equal(outlineRes.ok, true, JSON.stringify(outlineRes));
+  assert.equal(outlineRes.applied, true);
+  assert.ok(outlineRes.writeResult.path.startsWith('Sources/'), `outline must land in Sources folder, got ${outlineRes.writeResult.path}`);
+  const outlineContent = await app.vault.cachedRead(outlineRes.writeResult.file);
+  assert.ok(outlineContent.length > 0 && outlineContent.includes('mf_extract_role: writing-outline'));
+  assert.equal(plugin.identityIndex.getId(outlineRes.writeResult.path), outlineRes.plan.outline.frontmatter.mf_id);
+
   const draftRes = await plugin.createIncrementalWritingDraft({
     title: 'Essay Draft Section 1',
     projectTitle: 'SuperMemo Essay',
@@ -517,7 +537,18 @@ test('E2E-4: SuperMemo Stage B wiring (Schedule extract/cloze, Task, Ignore, Hig
     today: '2026-06-01',
   });
   assert.equal(ignoreRes.ok, true, JSON.stringify(ignoreRes));
+  assert.equal(ignoreRes.applied, true);
   assert.equal(app.metadataCache.getFileCache(extractRes.writeResult.file).frontmatter.mf_extract_role, 'ignored');
+
+  // Repeated ignore must short-circuit with noop: true and not re-write frontmatter.
+  const ignoreAgain = await plugin.ignoreTopicOrExtract({
+    file: extractRes.writeResult.file,
+    reason: 'Covered elsewhere',
+    today: '2026-06-01',
+  });
+  assert.equal(ignoreAgain.ok, true);
+  assert.equal(ignoreAgain.applied, false);
+  assert.equal(ignoreAgain.noop, true);
 
   // 4. Controlled Auto-policy: Unified mode blocks silent execution; confirmed execution writes ONLY mf_not_before (A7/R4).
   const overloadTopicId = generateUuidV4();

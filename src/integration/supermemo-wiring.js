@@ -109,8 +109,10 @@ function createSuperMemoVaultWriter(plugin) {
       }
       const type = frontmatter?.type || 'extract';
       const defaultFolder = type === 'card'
-        ? (plugin?.settings?.paths?.cards || 'Sources/Incremental Reading/Cards')
-        : (plugin?.settings?.paths?.extracts || 'Sources/Incremental Reading/Extracts');
+        ? (typeof plugin?.cardsFolder === 'function' ? plugin.cardsFolder() : (plugin?.settings?.paths?.cards || 'Sources/Incremental Reading/Cards'))
+        : (type === 'source'
+          ? (typeof plugin?.sourcesFolder === 'function' ? plugin.sourcesFolder() : (plugin?.settings?.paths?.sources || 'Sources/Incremental Reading/Sources'))
+          : (typeof plugin?.extractsFolder === 'function' ? plugin.extractsFolder() : (plugin?.settings?.paths?.extracts || 'Sources/Incremental Reading/Extracts')));
       const targetFolder = await ensureFolder(vault, folder || defaultFolder);
       const targetPath = allocateUniqueNotePath(vault, targetFolder, title || `MemoFlow ${type}`);
       const file = await vault.create(targetPath, String(content || ''));
@@ -295,6 +297,9 @@ function attachSuperMemoWiring(plugin) {
       removeFromQueue,
     });
     if (!plan.ok) return plan;
+    if (plan.noop) {
+      return { ok: true, applied: false, noop: true, plan };
+    }
     const writeResult = await vaultWriter.patchFrontmatter({
       file: targetFile,
       patch: plan.patch || {},
@@ -316,15 +321,18 @@ function attachSuperMemoWiring(plugin) {
     const mfId = input.mfId || identityAdapter.mintUuid();
     const mfParentId = input.mfParentId || (input.parentPath ? identityAdapter.resolveIdByPath(input.parentPath) : null);
     const mfRootId = input.mfRootId || (input.sourcePath ? identityAdapter.resolveIdByPath(input.sourcePath) : mfParentId);
-    const plan = input.kind === 'outline'
-      ? bridge.incrementalWriting.planWritingOutline({ ...input, today: input.today || today, mfId, mfRootId: mfRootId || mfId })
+    const isOutline = input.kind === 'outline';
+    const plan = isOutline
+      ? bridge.incrementalWriting.planWritingOutline({ ...input, today: input.today || today, mfId })
       : bridge.incrementalWriting.planDraftSection({ ...input, today: input.today || today, mfId, mfParentId, mfRootId });
     if (!plan.ok) return plan;
+    const noteContent = isOutline ? plan.outline?.content : plan.content;
+    const noteFrontmatter = isOutline ? plan.outline?.frontmatter : plan.frontmatter;
     const writeResult = await vaultWriter.createNote({
-      title: input.title || 'Incremental Writing Draft',
+      title: input.title || input.projectTitle || 'Incremental Writing Draft',
       folder: input.folder || null,
-      content: plan.content,
-      frontmatter: plan.frontmatter,
+      content: noteContent,
+      frontmatter: noteFrontmatter,
     });
     return { ok: true, applied: true, plan, writeResult };
   };
