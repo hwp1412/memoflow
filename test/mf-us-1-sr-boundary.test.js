@@ -264,56 +264,6 @@ test('a source/extract event cannot modify a card file', () => {
 
 // ---- SR review path and degradation -------------------------------------
 
-test('card review delegates to the Spaced Repetition command only', async () => {
-  const commands = {
-    'obsidian-spaced-repetition:srs-review-flashcards': {},
-    'obsidian-spaced-repetition:srs-review-flashcards-in-note': {},
-  };
-  const { plugin, app } = makePlugin({ commands });
-  const card = new MockTFile();
-  card.path = 'Cards/Card.md';
-  card.basename = 'Card';
-  card.extension = 'md';
-  card.content = '---\ntype: card\n---\nQ\n?\nA\n';
-  plugin.app.vault.files.set(card.path, card);
-  plugin.app.vault.root.children.push(card);
-  app.workspace.getActiveFile = () => card;
-
-  await plugin.reviewCardsInNote(card);
-  assert.deepEqual(app.executed, ['obsidian-spaced-repetition:srs-review-flashcards-in-note']);
-  assert.equal(plugin.pendingSpacedRepetitionReview.path, card.path);
-});
-
-test('missing Spaced Repetition degrades with a notice and writes nothing', async () => {
-  notices.length = 0;
-  let executed = 0;
-  const { plugin, app } = makePlugin({ commands: {} });
-  app.commands.executeCommandById = () => { executed += 1; return false; };
-  plugin.reviewCards();
-  assert.equal(executed, 1, 'root reviewCards attempts the command and notices when it is absent');
-  assert.ok(notices.some(message => /Spaced Repetition/.test(message)));
-  assert.match(srcSource, /isSpacedRepetitionReady\(\)[\s\S]{0,200}需要先安装并启用 Spaced Repetition/);
-});
-
-test('unified or shadow settings do not block independent card review', async () => {
-  const commands = {
-    'obsidian-spaced-repetition:srs-review-flashcards': {},
-    'obsidian-spaced-repetition:srs-review-flashcards-in-note': {},
-  };
-  for (const mode of ['shadow', 'unified']) {
-    const { plugin, app } = makePlugin({ commands });
-    plugin.settings.mf_us1_mode = mode;
-    const card = new MockTFile();
-    card.path = `Cards/${mode}.md`;
-    card.basename = mode;
-    card.extension = 'md';
-    card.content = '---\ntype: card\n---\nQ\n?\nA\n';
-    plugin.app.vault.files.set(card.path, card);
-    await plugin.reviewCardsInNote(card);
-    assert.deepEqual(app.executed, ['obsidian-spaced-repetition:srs-review-flashcards-in-note']);
-  }
-});
-
 test('creating a card under an extract leaves the extract unchanged', async () => {
   const { plugin } = makePlugin();
   const extract = parentFile(plugin);
@@ -336,9 +286,9 @@ test('the card creation and review paths never call the host scheduler facade', 
   assert.ok(createEnd > createStart);
   assert.doesNotMatch(hostSource.slice(createStart, createEnd), /_mfUs1Run/);
 
-  const reviewStart = hostSource.indexOf('reviewCards() {');
-  const reviewEnd = hostSource.indexOf('async _confirmSpacedRepetitionReview', reviewStart);
+  const reviewStart = srcSource.indexOf('  reviewCards() {');
+  const reviewEnd = srcSource.indexOf('  async reviewCardsInNote', reviewStart);
   assert.ok(reviewEnd > reviewStart);
-  assert.doesNotMatch(hostSource.slice(reviewStart, reviewEnd), /_mfUs1Run/);
-  assert.match(hostSource, /if \(type === 'card'\) this\.reviewCardsInNote\(file\);/);
+  assert.doesNotMatch(srcSource.slice(reviewStart, reviewEnd), /_mfUs1Run/);
+  assert.match(srcSource, /await this\.reviewCardsInNote\(file\)/);
 });

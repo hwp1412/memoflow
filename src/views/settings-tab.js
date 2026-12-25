@@ -53,7 +53,6 @@ class MemoFlowSettingTab extends PluginSettingTab {
     this._queue(containerEl);
     this._inlineCards(containerEl);
     this._spacedRepetition(containerEl);
-    this._knowledgeTree(containerEl);
     this._paths(containerEl);
     this._misc(containerEl);
   }
@@ -71,15 +70,9 @@ class MemoFlowSettingTab extends PluginSettingTab {
         .setButtonText('打开使用指南')
         .setCta()
         .onClick(() => this.plugin.openUserGuide()));
-    const builtInFsrs = Boolean(this.plugin.isBuiltInFsrsEnabled?.());
-    const ready = builtInFsrs || this.plugin.isSpacedRepetitionReady();
     new Setting(section)
       .setName('环境状态')
-      .setDesc(builtInFsrs
-        ? '内置 FSRS 闪卡引擎已就绪（无需安装 Spaced Repetition）。'
-        : (ready
-          ? 'Spaced Repetition 已就绪，可以复习卡片。'
-          : '尚未检测到 Spaced Repetition；复习卡片前请先安装并启用它。'))
+      .setDesc('内置 FSRS 闪卡引擎已就绪（无需安装第三方 Spaced Repetition）。')
       .addButton(button => button
         .setButtonText('运行环境检查')
         .onClick(() => this._runSetupCheck()));
@@ -271,7 +264,7 @@ class MemoFlowSettingTab extends PluginSettingTab {
 
     new Setting(section)
       .setName('卡片与阅读主题混合')
-      .setDesc('在每日学习流中交替出现卡片与阅读主题；卡片评分仍由 Spaced Repetition 负责。')
+      .setDesc('在每日学习流中交替出现卡片与阅读主题；卡片评分由内置 FSRS 负责。')
       .addToggle(toggle => toggle.setValue(settings.mix_cards !== false).onChange(value => {
         settings.mix_cards = value;
         save();
@@ -311,27 +304,13 @@ class MemoFlowSettingTab extends PluginSettingTab {
 
   _spacedRepetition(root) {
     const section = root.createDiv({ cls: 'ir-settings-section' });
-    new Setting(section).setName('闪卡复习引擎（内置 FSRS / SR 兼容）').setHeading();
+    new Setting(section).setName('闪卡复习（内置 FSRS-5.1）').setHeading();
     if (!this.plugin.settings.cards) this.plugin.settings.cards = {};
     const cardSettings = this.plugin.settings.cards;
-    if (cardSettings.engine !== 'sr') cardSettings.engine = 'fsrs';
     if (cardSettings.desired_retention == null) cardSettings.desired_retention = 0.9;
     if (cardSettings.leech_threshold == null) cardSettings.leech_threshold = 8;
     const settings = this.plugin.settings.spaced_repetition;
     const save = () => this.plugin.saveSettings();
-
-    new Setting(section)
-      .setName('闪卡调度引擎')
-      .setDesc('默认使用 MemoFlow 内置 FSRS-5 引擎，无需安装第三方 Spaced Repetition 插件；也可切回 SR 兼容模式。')
-      .addDropdown(dropdown => dropdown
-        .addOption('fsrs', 'MemoFlow 内置 FSRS（默认）')
-        .addOption('sr', 'Spaced Repetition 插件（兼容模式）')
-        .setValue(cardSettings.engine)
-        .onChange(async value => {
-          cardSettings.engine = value === 'sr' ? 'sr' : 'fsrs';
-          await save();
-          this.display();
-        }));
 
     this._numberSetting(
       section,
@@ -350,19 +329,6 @@ class MemoFlowSettingTab extends PluginSettingTab {
       'leech_threshold',
       { min: 2, max: 50, step: 1 },
     );
-
-    new Setting(section)
-      .setName('导入已有 SR 卡片进度')
-      .setDesc('只读解析卡片笔记中的 <!--SR:...--> 注释并导入内置 FSRS（不会修改原有 Markdown 笔记）。')
-      .addButton(button => button
-        .setButtonText('立即导入')
-        .onClick(() => { void this.plugin.importSrProgressToFsrs?.(); }));
-
-    new Setting(section)
-      .setName('SR 插件依赖状态')
-      .setDesc(this.plugin.isSpacedRepetitionReady()
-        ? '已检测到 Spaced Repetition 插件（兼容模式可用）。'
-        : '未检测到 Spaced Repetition 插件（内置 FSRS 模式下不影响使用）。');
 
     new Setting(section)
       .setName('卡片 deck 标签')
@@ -389,27 +355,6 @@ class MemoFlowSettingTab extends PluginSettingTab {
       }));
   }
 
-  _knowledgeTree(root) {
-    const section = root.createDiv({ cls: 'ir-settings-section' });
-    new Setting(section).setName('知识树').setHeading();
-    this._numberSetting(
-      section,
-      '大分支提醒阈值',
-      '当分类子项数量超过此值时，在知识树中高亮提醒。',
-      this.plugin.settings.tree,
-      'child_warn_threshold',
-      { min: 1, max: 100000, step: 1 },
-    );
-    new Setting(section)
-      .setName('显示已完成内容')
-      .setDesc('在知识树中显示已完成和已移出队列的主题。')
-      .addToggle(toggle => toggle.setValue(this.plugin.settings.tree.show_completed).onChange(value => {
-        this.plugin.settings.tree.show_completed = value;
-        this.plugin.saveSettings();
-        this.plugin._refreshTreeViews();
-      }));
-  }
-
   _paths(root) {
     const section = root.createDiv({ cls: 'ir-settings-section' });
     new Setting(section).setName('路径').setHeading();
@@ -421,7 +366,7 @@ class MemoFlowSettingTab extends PluginSettingTab {
     const paths = [
       ['sources', '来源文件夹', '来源笔记与本地视频文件。'],
       ['extracts', '摘录文件夹', '作为独立阅读主题排期的段落。'],
-      ['cards', '卡片文件夹', '供 Spaced Repetition 使用的 Markdown 卡片。'],
+      ['cards', '卡片文件夹', 'Markdown 卡片笔记。'],
       ['attachments', '附件文件夹', '剪贴板图片与视觉学习素材。'],
       ['categories', '分类文件夹', '知识树分类笔记。'],
       ['dashboard', '总览笔记', '可选的会话快照与总览笔记路径。'],
@@ -540,13 +485,7 @@ class MemoFlowSettingTab extends PluginSettingTab {
     const issues = [];
     const notes = [];
 
-    if (plugin.isBuiltInFsrsEnabled?.()) {
-      notes.push('内置 FSRS 闪卡引擎已就绪（无需第三方 SR 插件）。');
-    } else if (!plugin.isSpacedRepetitionReady()) {
-      issues.push('未检测到可用的 Spaced Repetition 插件；请先安装并启用。');
-    } else {
-      notes.push('Spaced Repetition 已就绪。');
-    }
+    notes.push('内置 FSRS 闪卡引擎已就绪。');
 
     const folders = [
       ['sources', '来源文件夹'],

@@ -4,7 +4,6 @@ const { ItemView, Notice, MarkdownRenderer, TFile } = require('obsidian');
 const { formatIntervalLabel, RATINGS } = require('../fsrs/fsrs-engine.js');
 
 const REVIEW_VIEW_TYPE = 'memoflow-review';
-const sleep = ms => new Promise(resolve => window.setTimeout(resolve, ms));
 
 function el(tag, { cls = '', text = '', attrs = null } = {}, children = []) {
   const node = document.createElement(tag);
@@ -35,11 +34,6 @@ class MemoFlowReviewView extends ItemView {
     this.index = 0;
     this.token = 0;
     this.busy = false;
-    this.pendingCard = null;
-    this.srContent = null;
-    this.srCard = null;
-    this.srModal = null;
-    this.srNoteLeaf = null;
     this.answerShown = false;
   }
 
@@ -71,7 +65,6 @@ class MemoFlowReviewView extends ItemView {
   }
 
   async configure({ mode = 'learn', paths = [] } = {}) {
-    this._closeSR();
     this.mode = mode === 'cards' ? 'cards' : 'learn';
     this.paths = Array.isArray(paths) ? paths.slice() : [];
     this.index = 0;
@@ -79,7 +72,6 @@ class MemoFlowReviewView extends ItemView {
   }
 
   async onClose() {
-    this._closeSR();
   }
 
   async loadSession() {
@@ -114,8 +106,7 @@ class MemoFlowReviewView extends ItemView {
       ]),
     ]);
     head.querySelector('.mf-rv-close')?.addEventListener('click', () => {
-      this._closeSR();
-      this.app.workspace.detachLeavesOfType(REVIEW_VIEW_TYPE);
+        this.app.workspace.detachLeavesOfType(REVIEW_VIEW_TYPE);
     });
     panel.appendChild(head);
   }
@@ -131,12 +122,9 @@ class MemoFlowReviewView extends ItemView {
     root.appendChild(shell);
 
     if (!this.paths.length) {
-      const useFsrs = Boolean(this.plugin?.isBuiltInFsrsEnabled?.());
       shell.appendChild(this._emptyState(
         this.mode === 'cards' ? '今天没有到期卡片' : '今天没有可学习项',
-        this.mode === 'cards'
-          ? (useFsrs ? '今天没有到期卡片。' : 'Spaced Repetition 里暂时没有到期卡片。')
-          : '先构建今日学习队列，或回到总览。',
+        this.mode === 'cards' ? '今天没有到期卡片。' : '先构建今日学习队列，或回到总览。',
       ));
       return;
     }
@@ -265,75 +253,7 @@ class MemoFlowReviewView extends ItemView {
   }
 
   async _renderCard(shell, file, fm, token) {
-    if (this.plugin?.isBuiltInFsrsEnabled?.()) {
-      return this._renderFsrsCard(shell, file, fm, token);
-    }
-    const panel = el('div', { cls: 'mf-rv-panel' });
-    panel.appendChild(el('div', { cls: 'mf-rv-meta' }, [
-      el('span', { cls: 'mf-rv-type', text: '问答卡片' }),
-      el('span', { cls: 'mf-rv-pill', text: fm?.source ? String(fm.source).replace(/^\[\[|\]\]$/g, '').split('|')[0] : '卡片' }),
-    ]));
-    const stage = el('div', { cls: 'mf-rv-card-stage' }, [
-      el('div', { cls: 'mf-rv-card-kicker', text: '先回忆，再显示答案' }),
-    ]);
-    panel.appendChild(stage);
-    shell.appendChild(panel);
-    const status = el('p', { cls: 'mf-rv-note', text: '正在准备卡片…' });
-    stage.appendChild(status);
-
-    const pending = this.pendingCard?.path === file.path ? this.pendingCard.card : null;
-    this.pendingCard = null;
-    const card = pending || await this._openSRForCard(file);
-    if (token !== this.token) {
-      this._closeSR();
-      return;
-    }
-    if (!card) {
-      status.remove();
-      stage.appendChild(el('p', { cls: 'mf-rv-note', text: '这个卡片没有可用的 Spaced Repetition 会话。仍可打开原笔记，或用「复习此卡」在 SR 中评分。' }));
-      const actions = el('div', { cls: 'mf-rv-actions' });
-      actions.appendChild(this._actionButton('跳过', async () => {
-        this.index += 1;
-        await this.render();
-      }));
-      actions.appendChild(this._actionButton('打开原笔记', async () => {
-        this.busy = false;
-        await this.app.workspace.getLeaf(false).openFile(file);
-      }, { subtle: true }));
-      panel.appendChild(actions);
-      return;
-    }
-
-    status.remove();
-    stage.empty?.();
-    stage.appendChild(el('div', { cls: 'mf-rv-card-kicker', text: '先回忆，再显示答案' }));
-    const front = el('div', { cls: 'mf-rv-card-face' });
-    const back = el('div', { cls: 'mf-rv-card-face is-answer' });
-    back.hidden = true;
-    stage.append(front, back);
-    await this._renderCardFace(front, card.front);
-    if (token !== this.token) return;
-
-    const actions = el('div', { cls: 'mf-rv-actions' });
-    const reveal = this._actionButton('显示答案', async () => {
-      reveal.remove();
-      await this._renderCardFace(back, card.back);
-      back.hidden = false;
-      this.answerShown = true;
-      stage.appendChild(this._gradeRow(file, card));
-      this.busy = false;
-    }, { primary: true });
-    actions.appendChild(reveal);
-    actions.appendChild(this._actionButton('跳过', async () => {
-      this._closeSR();
-      this.index += 1;
-      await this.render();
-    }, { subtle: true }));
-    actions.appendChild(this._actionButton('打开原笔记', async () => {
-      this.busy = false;
-      await this.app.workspace.getLeaf(false).openFile(file);
-    }, { subtle: true }));
-    panel.appendChild(actions);
+    return this._renderFsrsCard(shell, file, fm, token);
   }
 
   async _renderFsrsCard(shell, file, fm, token) {
@@ -454,30 +374,6 @@ class MemoFlowReviewView extends ItemView {
     return row;
   }
 
-  _gradeRow(file, card) {
-    const labels = [
-      ['记得', '较熟', 1],
-      ['较难', '吃力', 2],
-      ['重来', '忘了', 3],
-      ['简单', '很熟', 0],
-    ];
-    const row = el('div', { cls: 'mf-rv-grade' });
-    for (const [label, hint, response] of labels) {
-      const button = el('button', { attrs: { type: 'button' } }, [
-        el('strong', { text: label }),
-        el('span', { text: hint }),
-      ]);
-      button.addEventListener('click', async () => {
-        if (this.busy) return;
-        this.busy = true;
-        button.disabled = true;
-        await this._gradeCard(file, response);
-      });
-      row.appendChild(button);
-    }
-    return row;
-  }
-
   async _renderCardFace(target, markdown) {
     target.empty();
     try {
@@ -487,108 +383,6 @@ class MemoFlowReviewView extends ItemView {
     }
   }
 
-  async _openSRForCard(file) {
-    this._closeSR();
-    const sr = this.app['plugins']?.plugins?.['obsidian-spaced-repetition'];
-    if (!sr || typeof this.plugin.reviewCardsInNote !== 'function') return null;
-    if (sr.manifest?.version && sr.manifest.version !== '1.15.4') {
-      console.warn('[MemoFlow] Spaced Repetition version is not the tested 1.15.4:', sr.manifest.version);
-    }
-
-    const noteLeaf = this.app.workspace.getLeaf('tab');
-    this.srNoteLeaf = noteLeaf;
-    try {
-      await noteLeaf.openFile(file);
-      this.app.workspace.setActiveLeaf(noteLeaf, { focus: true });
-      await this.plugin.reviewCardsInNote(file);
-    } catch (error) {
-      console.error('[MemoFlow] Spaced Repetition review could not start', error);
-      try { noteLeaf.detach(); } catch (detachError) { /* ignore */ }
-      this.srNoteLeaf = null;
-      this._closeSR();
-      new Notice('Spaced Repetition 未能启动，已退回卡片笔记。可重载 Obsidian 后再试。', 6000);
-      return null;
-    }
-
-    let contentManager = null;
-    let card = null;
-    for (let attempt = 0; attempt < 40; attempt++) {
-      await sleep(50);
-      contentManager = sr.uiManager?.contentManager || null;
-      card = contentManager?.reviewSequencer?.currentCard || null;
-      if (card) break;
-    }
-    const modal = [...document.querySelectorAll('.modal-container')].find(node => node.querySelector('.sr-container'));
-    if (modal) {
-      modal.classList.add('mf-sr-hidden');
-      modal.style.display = 'none';
-      this.srModal = modal;
-    }
-    this.srContent = contentManager;
-    this.srCard = card;
-    // The note leaf was only needed to let the SR command resolve its active
-    // note. Detaching it right away keeps the view free of extra tabs.
-    if (this.srNoteLeaf) {
-      try { this.srNoteLeaf.detach(); } catch (error) { /* ignore */ }
-      this.srNoteLeaf = null;
-    }
-    this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
-    if (!card) {
-      this._closeSR();
-      return null;
-    }
-    return card;
-  }
-
-  async _gradeCard(file, response) {
-    const contentManager = this.srContent;
-    if (!contentManager) {
-      this.busy = false;
-      await this.render();
-      return;
-    }
-    try {
-      contentManager.lastPressedOnProcessReview = 0;
-      await contentManager._processReview(response);
-      await sleep(80);
-      const next = contentManager.reviewSequencer?.currentCard;
-      if (next && next.question?.note?.file?.path === file.path) {
-        this.srCard = next;
-        this.pendingCard = { path: file.path, card: next };
-        this.busy = false;
-        await this.render();
-        return;
-      }
-      this._closeSR();
-      await this.plugin.consumeSessionItem(file.path, { background: true });
-      this.index += 1;
-      await this.render();
-    } catch (error) {
-      console.error('[MemoFlow] unified card grade failed', error);
-      new Notice('卡片评分失败，已回退到原笔记；可点「复习此卡」。');
-      this._closeSR();
-      this.busy = false;
-      await this.render();
-    }
-  }
-
-  _closeSR() {
-    try { this.srContent?.close?.(); } catch (error) { /* ignore */ }
-    if (this.srModal) {
-      this.srModal.remove();
-      this.srModal = null;
-    }
-    document.querySelectorAll('.modal-container.mf-sr-hidden').forEach(node => node.remove());
-    this.srContent = null;
-    this.srCard = null;
-    if (this.srNoteLeaf) {
-      try { this.srNoteLeaf.detach(); } catch (error) { /* ignore */ }
-      this.srNoteLeaf = null;
-    }
-    if (this.leaf && this.app.workspace.activeLeaf !== this.leaf) {
-      this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
-    }
-  }
 }
 
 module.exports = { REVIEW_VIEW_TYPE, MemoFlowReviewView };

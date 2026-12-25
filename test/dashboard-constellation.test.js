@@ -18,17 +18,3 @@ test('the dashboard merges study rhythm and future workload into one board', () 
   assert.match(dashboard, /mf-rhythm-load/);
   assert.match(dashboard, /copy\.rhythmLoad/);
 });
-
-test('the knowledge tree keeps the tree and adds a constellation board', () => {
-  assert.match(treeSource, /this\.boardMode = 'tree'/);
-  assert.match(treeSource, /_renderConstellation\(\) \{/);
-  assert.match(treeSource, /mf-constellation-svg/);
-  assert.match(treeSource, /boardMode === 'constellation' \? 'tree' : 'constellation'/);
-  assert.match(treeSource, /点击节点打开笔记/);
-});
-
-test('constellation board styles exist', () => {
-  assert.match(css, /\.mf-constellation-svg/);
-  assert.match(css, /\.mf-const-node:hover/);
-  assert.match(css, /mf-twinkle/);
-});

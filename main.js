@@ -19,127 +19,8 @@ function notifyUser(message, timeout) {
   new Notice(concise, timeout);
 }
 
-// Obsidian's plugin loader evaluates this file without a resolvable __dirname, so
-// `require('./tree-core.js')` fails ("Cannot find module"). The tree logic is therefore
-// inlined here verbatim. tree-core.js remains the unit-tested source of truth; the block
-// between the markers below MUST stay byte-identical to it (enforced by test/inline-sync.test.js).
-const treeCore = (function () {
-// >>> tree-core-functions (verbatim-shared with main.js; drift-checked by test/inline-sync.test.js)
-// Extract the target basename from a wikilink value. Strips #headings and |aliases.
-// Intentional: if value is not a wikilink, it is returned as-is — frontmatter may store a plain basename.
-function linkTargetName(value) {
-  if (!value) return null;
-  const s = String(value);
-  const m = s.match(/\[\[([^\]\|#]+)(?:[#\|][^\]]*)?\]\]/);
-  const name = (m ? m[1] : s).trim();
-  return name || null;
-}
-
-// Effective parent NAME: explicit root wins, then `parent`, then `source` (legacy fallback).
-function effectiveParent(fm) {
-  if (!fm) return null;
-  if (fm.tree_root === true) return null;
-  return linkTargetName(fm.parent) || linkTargetName(fm.source) || null;
-}
-
-// Comparator: tree_order ascending (missing = Infinity), then basename.
-function siblingComparator(a, b) {
-  const an = Number(a.fm && a.fm.tree_order);
-  const bn = Number(b.fm && b.fm.tree_order);
-  const ao = Number.isFinite(an) ? an : Infinity;
-  const bo = Number.isFinite(bn) ? bn : Infinity;
-  if (ao !== bo) return ao - bo;
-  return a.basename.localeCompare(b.basename);
-}
-
-// Build index: { byName: Map<lowerBasename,page>, childrenOf: Map<lowerParent,page[]>, roots: page[] }.
-// A page is a root when it has no effective parent OR its parent target is absent (dangling).
-function buildTreeIndex(pages) {
-  const byName = new Map();
-  const duplicates = new Set();
-  for (const p of pages) {
-    const key = p.basename.toLowerCase();
-    if (byName.has(key)) duplicates.add(key);
-    else byName.set(key, p);
-  }
-  const childrenOf = new Map();
-  const roots = [];
-  for (const p of pages) {
-    const parentName = effectiveParent(p.fm);
-    const key = parentName ? parentName.toLowerCase() : null;
-    if (key && byName.has(key) && !duplicates.has(key)) {
-      if (!childrenOf.has(key)) childrenOf.set(key, []);
-      childrenOf.get(key).push(p);
-    } else {
-      roots.push(p);
-    }
-  }
-  const cmp = siblingComparator;
-  roots.sort(cmp);
-  for (const arr of childrenOf.values()) arr.sort(cmp);
-  return { pages: pages.slice(), byName, childrenOf, roots, duplicates };
-}
-
-function pageByPath(index, path) {
-  return index.pages.find(page => page.path === path) || null;
-}
-
-// Return a page's visible children, promoting descendants past hidden nodes.
-// This keeps active descendants in the tree without rendering completed parents.
-function flattenedVisibleChildren(index, page, keep = null, hidden = null, seen = new Set()) {
-  if (!page || seen.has(page.path)) return [];
-  const nextSeen = new Set(seen);
-  nextSeen.add(page.path);
-  const children = index.childrenOf.get(page.basename.toLowerCase()) || [];
-  const visible = [];
-  for (const child of children) {
-    if (keep && !keep.has(child.path)) continue;
-    if (hidden?.has(child.path)) {
-      visible.push(...flattenedVisibleChildren(index, child, keep, hidden, nextSeen));
-    } else {
-      visible.push(child);
-    }
-  }
-  return visible;
-}
-
-// True if moving `childName` under `newParentName` would create a cycle.
-// Walks UP from newParentName via effective parents; cycle if childName is reached.
-function wouldCreateCycle(index, childName, newParentName) {
-  if (!newParentName) return false;
-  const child = childName.toLowerCase();
-  let cur = newParentName.toLowerCase();
-  const seen = new Set();
-  while (cur) {
-    if (cur === child) return true;
-    if (seen.has(cur)) return true;
-    seen.add(cur);
-    const page = index.byName.get(cur);
-    if (!page) break;
-    const up = effectiveParent(page.fm);
-    cur = up ? up.toLowerCase() : null;
-  }
-  return false;
-}
-
-// Given current sibling display order [{path, tree_order?}], move `movedPath` to
-// targetIndex and renumber all with gap-10 spacing. Returns only changed entries.
-function computeReorder(siblings, movedPath, targetIndex) {
-  const moved = siblings.find(s => s.path === movedPath);
-  if (!moved) return [];
-  const rest = siblings.filter(s => s.path !== movedPath);
-  const idx = Math.max(0, Math.min(targetIndex, rest.length));
-  rest.splice(idx, 0, moved);
-  const writes = [];
-  rest.forEach((s, i) => {
-    const want = (i + 1) * 10;
-    if (Number(s.tree_order) !== want) writes.push({ path: s.path, tree_order: want });
-  });
-  return writes;
-}
-// <<< tree-core-functions
-  return { linkTargetName, effectiveParent, siblingComparator, buildTreeIndex, pageByPath, flattenedVisibleChildren, wouldCreateCycle, computeReorder };
-})();
+// Shared hierarchy helpers (link/parent resolution + index) for subtree operations.
+const treeCore = require('./src/data/hierarchy.js');
 
 const statusCore = (function () {
 // >>> status-core-functions
@@ -350,14 +231,8 @@ const EXTRACTS_FOLDER = `${ROOT}/Extracts`;
 const CARDS_FOLDER = `${ROOT}/Cards`;
 const ATTACHMENTS_FOLDER = `${ROOT}/Attachments`;
 const CATEGORIES_FOLDER = `${ROOT}/Categories`;
-const KNOWLEDGE_TREE_VIEW_TYPE = 'ir-tree-view';
-const KNOWLEDGE_TREE_SIDEBAR_TYPE = 'ir-tree-sidebar';
 const REVIEW_LOG_PATH = `${ROOT}/Review Log.md`;
 const DASHBOARD_PATH = `${ROOT}/Incremental-Reading-Dashboard.md`;
-const SPACED_REPETITION_PLUGIN_ID = 'obsidian-spaced-repetition';
-const SPACED_REPETITION_REVIEW_COMMAND = `${SPACED_REPETITION_PLUGIN_ID}:srs-review-flashcards`;
-const SPACED_REPETITION_NOTE_COMMAND = `${SPACED_REPETITION_PLUGIN_ID}:srs-review-flashcards-in-note`;
-const SPACED_REPETITION_TAB_VIEW = 'spaced-repetition-tab-view';
 
 const READ_POINT_MARKER = '📍<!--ir-readpoint-->';
 const READ_POINT_RE = /(?:📍\s*)?<!--ir-readpoint-->/g;
@@ -418,11 +293,6 @@ const DEFAULT_SETTINGS = {
     debug: false,
     date_format: 'DD-MM-YYYY',
     extract_highlight_color: DEFAULT_EXTRACT_HIGHLIGHT_COLOR,
-  },
-  tree: {
-    expanded: [],
-    child_warn_threshold: 100,
-    show_completed: false,
   },
   session: {
     date: null,
@@ -1059,7 +929,7 @@ function getFm(app, file) {
 // so changing a note's body does not rebuild all three views while typing.
 const IR_VIEW_FRONTMATTER_FIELDS = [
   'type', 'status', 'priority', 'next_review', 'last_reviewed', 'parent',
-  'source', 'tree_root', 'tree_order', 'tags', 'checkpoints',
+  
 ];
 
 function irViewSignature(app, file) {
@@ -1231,7 +1101,7 @@ async function resolveSourceFromActive(app, settings) {
     if (f.extension !== 'md') continue;
     const fm = getFm(app, f);
     if (fm?.type !== 'source') continue;
-    const pdfPath = fm.pdf_path || fm.sioyek_path;
+    const pdfPath = fm.pdf_path;
     const pdfVault = fm.pdf_vault_path;
     if (
       (pdfPath && (pdfPath === absPath || pdfPath === vaultRel || (typeof pdfPath === 'string' && pdfPath.endsWith('/' + vaultRel)))) ||
@@ -1326,7 +1196,7 @@ async function resolveIRFromActive(app, settings, { allowCard = true, allowPdfFa
   return null;
 }
 
-// Subtree walk using the same parent precedence as treeCore.effectiveParent:
+// Subtree walk using the same parent precedence as hierarchy.effectiveParent:
 // tree_root -> none, explicit parent -> parent, no parent -> legacy source.
 // Path-aware links, aliases and case are resolved against the actual IR files.
 // strict=true is used by write operations; it refuses when an invalid relation
@@ -1540,13 +1410,10 @@ class IRQueueView extends ItemView {
     this.refreshTimer = null;
     this.contentLeaf = null;
     this.modifyTimer = null;
-    this.timelineTimer = null;
     this.rowsGeneration = 0;
     this.queueRevision = 0;
     this.queueModel = null;
     this.queueModelPromise = null;
-    this.timelineEl = null;
-    this.activeTimelinePath = null;
     this.collectionRevision = 0;
     this.sectionLimits = new Map();
     this.needsRowsRender = false;
@@ -1564,8 +1431,6 @@ class IRQueueView extends ItemView {
       this.collectionRevision = this.plugin.irCollectionRevision;
       this._invalidateQueueModel();
       this._scheduleRowsRender('metadata');
-      if (!this.plugin.directQueueNavigation
-          && file.path === this.plugin.app.workspace.getActiveFile()?.path) this._refreshTimeline(true);
     }));
     // Spaced Repetition stores scheduling in an HTML comment in the card body,
     // so card-body writes are the one non-frontmatter edit that affects queues.
@@ -1588,11 +1453,6 @@ class IRQueueView extends ItemView {
         this._scheduleRowsRender(`vault-${event}`);
       }));
     }
-    // Navigation changes only the active note's timeline. Queue rows are
-    // independent of the active file and must not be rebuilt on every click.
-    this.registerEvent(this.plugin.app.workspace.on('file-open', file => {
-      if (!this.plugin.directQueueNavigation) this._scheduleTimelineRefresh(file);
-    }));
     this.registerEvent(this.plugin.app.workspace.on('active-leaf-change', () => {
       if (this.plugin.directQueueNavigation) return;
       if (this.needsRowsRender && this.plugin.app.workspace.activeLeaf === this.leaf) {
@@ -1605,7 +1465,6 @@ class IRQueueView extends ItemView {
   async onClose() {
     if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
     if (this.modifyTimer) window.clearTimeout(this.modifyTimer);
-    if (this.timelineTimer) window.clearTimeout(this.timelineTimer);
   }
 
   _invalidateQueueModel() {
@@ -1662,9 +1521,7 @@ class IRQueueView extends ItemView {
     });
 
     this.sectionsEl = root.createDiv({ cls: 'ir-queue-sections' });
-    this.timelineEl = root.createDiv({ cls: 'ir-queue-timeline-host' });
     this._renderRows(root, 'open');
-    this._refreshTimeline(true);
   }
 
   async _buildQueueModel() {
@@ -1786,676 +1643,12 @@ class IRQueueView extends ItemView {
     await this.plugin.openLearningItem({ ...r, tfile: r.file });
   }
 
-  _refreshTimeline(force = false, file = this.plugin.app.workspace.getActiveFile()) {
-    const path = file?.path || null;
-    if (!force && path === this.activeTimelinePath) return;
-    this.activeTimelinePath = path;
-    if (this.timelineEl) this._renderTimeline(this.timelineEl, file);
-  }
 
-  _scheduleTimelineRefresh(file) {
-    if (this.timelineTimer) window.clearTimeout(this.timelineTimer);
-    this.timelineTimer = window.setTimeout(() => {
-      this.timelineTimer = null;
-      if (!this.plugin.directQueueNavigation) this._refreshTimeline(false, file);
-    }, 120);
-  }
-
-  _renderTimeline(root, active = this.plugin.app.workspace.getActiveFile()) {
-    root.empty();
-    if (!active) return;
-    const fm = this.plugin.app.metadataCache.getFileCache(active)?.frontmatter;
-    if (!isActiveIR(fm)) return;
-
-    const panel = root.createDiv({ cls: 'ir-timeline-panel' });
-    panel.createEl('div', { cls: 'ir-queue-section-title', text: `Timeline: ${active.basename}` });
-
-    for (const c of (fm.checkpoints || [])) {
-      const row = panel.createDiv({ cls: 'ir-timeline-row' });
-      row.setText(`${c.date} L${c.line} — ${c.note}`);
-      row.addEventListener('click', async () => {
-        const leaf = this.plugin.app.workspace.getLeaf(false);
-        await leaf.openFile(active);
-        const ed = this.plugin.app.workspace.activeEditor?.editor;
-        if (ed) ed.setCursor({ line: c.line, ch: 0 });
-      });
-    }
-
-    const input = panel.createEl('input', { type: 'text', cls: 'ir-queue-filter', placeholder: 'New checkpoint (Nd:: optional)' });
-    input.addEventListener('keydown', async (e) => {
-      if (e.key === 'Enter' && input.value.trim()) {
-        await this.plugin.addCheckpoint(input.value.trim());
-        input.value = '';
-        this._refreshTimeline(true);
-      }
-    });
-  }
 }
 
 // ============================================================================
 //  Plugin
 // ============================================================================
-
-const TREE_ICONS = { category: '📁', source: '📖', extract: '✂️', card: '🃏' };
-
-class KnowledgeTreeView extends ItemView {
-  constructor(leaf, plugin, mode) {
-    super(leaf);
-    this.plugin = plugin;
-    this.mode = mode || 'main';
-    this.filter = '';
-    this.typeFilter = 'all';
-    this._match = null;
-    this.index = null;
-    this.refreshTimer = null;
-    this.collectionRevision = 0;
-    this.needsRender = false;
-    this.selectedPaths = new Set();
-    this.renderedSelectablePaths = [];
-    this.lastSelectedPath = null;
-    this.boardMode = 'tree';
-  }
-
-  getViewType() { return this.mode === 'sidebar' ? KNOWLEDGE_TREE_SIDEBAR_TYPE : KNOWLEDGE_TREE_VIEW_TYPE; }
-  getDisplayText() { return 'Knowledge tree'; }
-  getIcon() { return 'folder-tree'; }
-
-  async onOpen() {
-    this.collectionRevision = this.plugin.irCollectionRevision;
-    this._render();
-    this.registerEvent(this.plugin.app.metadataCache.on('changed', (file) => {
-      if (this.collectionRevision === this.plugin.irCollectionRevision) return;
-      this.collectionRevision = this.plugin.irCollectionRevision;
-      this._requestBodyRender();
-    }));
-    for (const event of ['create', 'delete', 'rename']) {
-      this.registerEvent(this.plugin.app.vault.on(event, (file, oldPath) => {
-        const relevant = event === 'rename'
-          ? isPathInIRCollection(this.plugin.settings, file?.path)
-            || isPathInIRCollection(this.plugin.settings, oldPath)
-          : isPathInIRCollection(this.plugin.settings, file?.path);
-        if (!relevant) return;
-        this.collectionRevision = this.plugin.irCollectionRevision;
-        this._requestBodyRender();
-      }));
-    }
-    this.registerEvent(this.plugin.app.workspace.on('active-leaf-change', () => {
-      if (this.plugin.directQueueNavigation) return;
-      if (this.needsRender && this.plugin.app.workspace.activeLeaf === this.leaf) this._requestBodyRender();
-    }));
-  }
-  async onClose() {
-    if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
-  }
-
-  _requestBodyRender() {
-    if (this.plugin.directQueueNavigation) return;
-    if (this.plugin.collectionRenderDeferrals > 0) { this.needsRender = true; return; }
-    if (!isViewVisible(this)) { this.needsRender = true; return; }
-    this.needsRender = false;
-    if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      this._renderBody();
-    }, 300);
-  }
-
-  // Full render: rebuilds toolbar + body. Used on open and cross-view refresh.
-  // Internal updates (filter typing, expand, drag, edits) call _renderBody only, so
-  // the filter <input> is not recreated mid-typing (which would drop focus).
-  _render() {
-    const root = this.containerEl.children[1];
-    root.empty();
-    root.addClass('ir-tree-root');
-    root.toggleClass('ir-tree-main', this.mode === 'main');
-    root.toggleClass('ir-tree-compact', this.mode === 'sidebar');
-
-    const bar = root.createDiv({ cls: 'ir-tree-toolbar' });
-    if (this.mode === 'main') {
-      const boardToggle = bar.createEl('button', {
-        text: this.boardMode === 'constellation' ? '← 树视图' : '✦ 星图看板',
-        cls: 'ir-tree-board-toggle',
-      });
-      boardToggle.onclick = () => {
-        this.boardMode = this.boardMode === 'constellation' ? 'tree' : 'constellation';
-        this._render();
-      };
-      const b1 = bar.createEl('button', { text: '+ Category' });
-      b1.onclick = async () => { await this.plugin.createCategory(); this._renderBody(); };
-      const b2 = bar.createEl('button', { text: 'Expand all' });
-      b2.onclick = () => { this._setExpandAll(true); this._renderBody(); };
-      const b3 = bar.createEl('button', { text: 'Collapse all' });
-      b3.onclick = () => { this._setExpandAll(false); this._renderBody(); };
-      const refresh = bar.createEl('button', { text: 'Refresh' });
-      refresh.onclick = () => this._renderBody();
-    }
-    const fi = bar.createEl('input', { cls: 'ir-tree-filter', type: 'text', placeholder: 'Filter by title or tag…' });
-    fi.value = this.filter;
-    fi.oninput = (e) => { this.filter = e.target.value; this._renderBody(); };
-    if (this.mode === 'main') {
-      const type = bar.createEl('select', { cls: 'ir-tree-type-filter' });
-      for (const [value, label] of [['all', 'All types'], ['category', 'Categories'], ['source', 'Sources'], ['extract', 'Extracts'], ['card', 'Cards']]) type.createEl('option', { value, text: label });
-      type.value = this.typeFilter;
-      type.onchange = () => { this.typeFilter = type.value; this._renderBody(); };
-    }
-
-    if (this.mode === 'main') {
-      this._bulkBar = root.createDiv({ cls: 'ir-tree-bulk' });
-      this._renderBulkBar();
-    }
-
-    this._bodyEl = root.createDiv({ cls: 'ir-tree-body' });
-    if (this.mode === 'main') {
-      this._bodyEl.addEventListener('dragover', (e) => { e.preventDefault(); });
-      this._bodyEl.addEventListener('drop', async (e) => {
-        const src = e.dataTransfer.getData('text/ir-path');
-        if (src) { await this.plugin.reparent(src, null); this._renderBody(); }
-      });
-    }
-    this._renderBody();
-  }
-
-  _renderBody() {
-    this.needsRender = false;
-    if (!this._bodyEl) { this._render(); return; }
-    this._bodyEl.empty();
-    this.index = this.plugin.buildTreeIndex();
-    if (this.mode === 'main' && this.boardMode === 'constellation') {
-      this._renderConstellation();
-      return;
-    }
-    const currentPaths = new Set(this.index.pages.map(page => page.path));
-    for (const path of this.selectedPaths) {
-      if (!currentPaths.has(path)) this.selectedPaths.delete(path);
-    }
-    this.renderedSelectablePaths = [];
-    if (this.mode === 'main') this._renderSummary();
-    this._computeFilter();
-    const catRoots = this.index.roots.filter(p => p.fm.type === 'category' && !treeCore.effectiveParent(p.fm));
-    const loose = this.index.roots.filter(p => !(p.fm.type === 'category' && !treeCore.effectiveParent(p.fm)));
-    for (const p of catRoots) this._renderNode(this._bodyEl, p, 0);
-    this._renderUnfiled(this._bodyEl, loose);
-    const renderedPaths = new Set(this.renderedSelectablePaths);
-    for (const path of this.selectedPaths) {
-      if (!renderedPaths.has(path)) this.selectedPaths.delete(path);
-    }
-    if (this.lastSelectedPath && !this.selectedPaths.has(this.lastSelectedPath)) this.lastSelectedPath = null;
-    this._renderBulkBar();
-  }
-
-  _renderConstellation() {
-    const body = this._bodyEl;
-    body.addClass('is-constellation');
-    const pages = (this.index?.pages || []).filter(page => page.fm && (page.fm.type === 'source' || page.fm.type === 'extract'));
-    const byName = this.index?.byName || new Map();
-    const parentOf = page => {
-      const name = treeCore.effectiveParent(page.fm);
-      return name ? byName.get(String(name).toLowerCase()) || null : null;
-    };
-    const children = new Map();
-    const roots = [];
-    for (const page of pages) {
-      const parent = parentOf(page);
-      if (parent && pages.includes(parent)) {
-        if (!children.has(parent.path)) children.set(parent.path, []);
-        children.get(parent.path).push(page);
-      } else {
-        roots.push(page);
-      }
-    }
-    const counts = { sources: 0, extracts: 0, overdue: 0 };
-    for (const page of pages) {
-      if (page.fm.type === 'source') counts.sources += 1; else counts.extracts += 1;
-      if (['done', 'dismissed'].includes(page.fm.status)) continue;
-      const due = String(page.fm.mf_ideal_due || page.fm.next_review || '');
-      if (due && due < this.plugin._todayKey() && page.fm.status === 'active') counts.overdue += 1;
-    }
-    const header = body.createDiv({ cls: 'mf-constellation-head' });
-    header.createEl('div', { cls: 'mf-constellation-title', text: '✦ 知识星图' });
-    header.createEl('div', {
-      cls: 'mf-constellation-stats',
-      text: `${counts.sources} 个来源 · ${counts.extracts} 个摘录 · ${counts.overdue} 个待复习`,
-    });
-    header.createEl('div', { cls: 'mf-constellation-hint', text: '点击节点打开笔记 · 拖拽/筛选仍可在树视图使用' });
-    const wrap = body.createDiv({ cls: 'mf-constellation' });
-    const SVG = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(SVG, 'svg');
-    svg.setAttribute('viewBox', '0 0 900 560');
-    svg.setAttribute('class', 'mf-constellation-svg');
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', '知识星图');
-    const defs = document.createElementNS(SVG, 'defs');
-    const glow = document.createElementNS(SVG, 'filter');
-    glow.setAttribute('id', 'mfGlow');
-    glow.setAttribute('x', '-60%'); glow.setAttribute('y', '-60%');
-    glow.setAttribute('width', '220%'); glow.setAttribute('height', '220%');
-    const blur = document.createElementNS(SVG, 'feGaussianBlur');
-    blur.setAttribute('stdDeviation', '6'); blur.setAttribute('result', 'b');
-    const merge = document.createElementNS(SVG, 'feMerge');
-    const mergeNode = document.createElementNS(SVG, 'feMergeNode');
-    mergeNode.setAttribute('in', 'b');
-    const mergeSource = document.createElementNS(SVG, 'feMergeNode');
-    mergeSource.setAttribute('in', 'SourceGraphic');
-    merge.append(mergeNode, mergeSource);
-    glow.append(blur, merge);
-    const starBg = document.createElementNS(SVG, 'radialGradient');
-    starBg.setAttribute('id', 'mfStarBg');
-    starBg.setAttribute('cx', '50%'); starBg.setAttribute('cy', '45%'); starBg.setAttribute('r', '70%');
-    const stopA = document.createElementNS(SVG, 'stop');
-    stopA.setAttribute('offset', '0%'); stopA.setAttribute('stop-color', '#2a2f3a');
-    const stopB = document.createElementNS(SVG, 'stop');
-    stopB.setAttribute('offset', '100%'); stopB.setAttribute('stop-color', '#10131a');
-    starBg.append(stopA, stopB);
-    defs.append(glow, starBg);
-    svg.appendChild(defs);
-    const bg = document.createElementNS(SVG, 'rect');
-    bg.setAttribute('width', '900'); bg.setAttribute('height', '560');
-    bg.setAttribute('fill', 'url(#mfStarBg)');
-    svg.appendChild(bg);
-    const rng = (() => { let seed = 20261128; return () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; }; })();
-    for (let i = 0; i < 90; i += 1) {
-      const star = document.createElementNS(SVG, 'circle');
-      star.setAttribute('cx', String(Math.round(rng() * 900)));
-      star.setAttribute('cy', String(Math.round(rng() * 560)));
-      star.setAttribute('r', String((rng() * 1.2 + 0.3).toFixed(2)));
-      star.setAttribute('fill', '#dfe8ff');
-      star.setAttribute('opacity', String((rng() * 0.5 + 0.15).toFixed(2)));
-      svg.appendChild(star);
-    }
-    const dueKey = this.plugin._todayKey();
-    const positions = new Map();
-    const layout = (page, x, y, angleStart, angleEnd, depth) => {
-      positions.set(page.path, { x, y, depth });
-      const kids = children.get(page.path) || [];
-      if (!kids.length) return;
-      const spread = Math.max(0.25, (angleEnd - angleStart) / Math.max(1, kids.length));
-      kids.forEach((child, index) => {
-        const angle = angleStart + spread * (index + 0.5);
-        const radius = Math.min(210, 92 + depth * 58);
-        layout(child, x + Math.cos(angle) * radius, y + Math.sin(angle) * radius, angle - spread / 2, angle + spread / 2, depth + 1);
-      });
-    };
-    const topRoots = roots.filter(p => p.fm.type === 'source');
-    const rootCount = Math.max(1, topRoots.length);
-    topRoots.forEach((root, index) => {
-      const angle = (Math.PI * 2 * index) / rootCount - Math.PI / 2;
-      layout(root, 450 + Math.cos(angle) * 120, 280 + Math.sin(angle) * 100, angle - Math.PI / rootCount, angle + Math.PI / rootCount, 0);
-    });
-    const linkLayer = document.createElementNS(SVG, 'g');
-    const nodeLayer = document.createElementNS(SVG, 'g');
-    const isOverdue = page => ['done', 'dismissed'].includes(page.fm.status) ? false
-      : Boolean(page.fm.status === 'active' && String(page.fm.mf_ideal_due || page.fm.next_review || '') && String(page.fm.mf_ideal_due || page.fm.next_review || '') < dueKey);
-    for (const page of pages) {
-      const parent = parentOf(page);
-      const self = positions.get(page.path);
-      const parentPos = parent && positions.get(parent.path);
-      if (!self || !parentPos) continue;
-      const path = document.createElementNS(SVG, 'path');
-      const mx = (self.x + parentPos.x) / 2 + (self.y - parentPos.y) * 0.12;
-      const my = (self.y + parentPos.y) / 2 - (self.x - parentPos.x) * 0.12;
-      path.setAttribute('d', `M ${parentPos.x} ${parentPos.y} Q ${mx} ${my} ${self.x} ${self.y}`);
-      path.setAttribute('stroke', isOverdue(page) ? '#e8a87c' : '#7d90b0');
-      path.setAttribute('stroke-width', String(Math.max(0.6, 2.4 - self.depth * 0.35)));
-      path.setAttribute('fill', 'none');
-      path.setAttribute('opacity', '0.45');
-      linkLayer.appendChild(path);
-    }
-    for (const page of pages) {
-      const pos = positions.get(page.path);
-      if (!pos) continue;
-      const priority = Number(page.fm.priority) || 50;
-      const typeSize = page.fm.type === 'source' ? 18 : Math.max(7, 17 - priority / 8);
-      const overdue = isOverdue(page);
-      const dormant = ['done', 'dismissed'].includes(page.fm.status);
-      const color = dormant ? '#5b6472' : (page.fm.type === 'source' ? '#e9c46a' : (overdue ? '#e07a5f' : '#6fa8dc'));
-      const halo = document.createElementNS(SVG, 'circle');
-      halo.setAttribute('cx', String(pos.x)); halo.setAttribute('cy', String(pos.y));
-      halo.setAttribute('r', String(typeSize + 7));
-      halo.setAttribute('fill', color); halo.setAttribute('opacity', dormant ? '0.04' : '0.12');
-      nodeLayer.appendChild(halo);
-      const node = document.createElementNS(SVG, 'circle');
-      node.setAttribute('cx', String(pos.x)); node.setAttribute('cy', String(pos.y));
-      node.setAttribute('r', String(typeSize));
-      node.setAttribute('fill', color);
-      node.setAttribute('stroke', overdue ? '#ffd7b0' : '#0b1018');
-      node.setAttribute('stroke-width', '1');
-      node.setAttribute('opacity', dormant ? '0.35' : '0.96');
-      node.setAttribute('filter', 'url(#mfGlow)');
-      node.setAttribute('class', `mf-const-node${overdue ? ' is-overdue' : ''}`);
-      const title = document.createElementNS(SVG, 'title');
-      title.textContent = `${page.basename} · ${page.fm.type === 'source' ? '来源' : '摘录'} · P${priority}${overdue ? ' · 待复习' : ''}`;
-      node.appendChild(title);
-      node.addEventListener('click', async () => {
-        const file = this.plugin.app.vault.getAbstractFileByPath(page.path);
-        if (file) await this.plugin.app.workspace.getLeaf('tab').openFile(file);
-      });
-      nodeLayer.appendChild(node);
-      if (page.fm.type === 'source') {
-        const label = document.createElementNS(SVG, 'text');
-        label.setAttribute('x', String(pos.x));
-        label.setAttribute('y', String(pos.y - typeSize - 8));
-        label.setAttribute('text-anchor', 'middle');
-        label.setAttribute('class', 'mf-const-label');
-        label.textContent = String(page.basename).slice(0, 12);
-        nodeLayer.appendChild(label);
-      }
-    }
-    svg.append(linkLayer, nodeLayer);
-    wrap.appendChild(svg);
-    const legend = body.createDiv({ cls: 'mf-constellation-legend' });
-    for (const [color, label] of [['#e9c46a', '来源'], ['#6fa8dc', '摘录'], ['#e07a5f', '待复习']]) {
-      const item = legend.createDiv({ cls: 'mf-constellation-legend-item' });
-      const dot = item.createSpan({ cls: 'mf-constellation-dot' });
-      dot.style.background = color;
-      item.createSpan({ text: label });
-    }
-    if (!pages.length) body.createDiv({ cls: 'mf-constellation-empty', text: '还没有 Source / Extract，创建后会在这里形成你的知识星图。' });
-  }
-
-  _computeFilter() {
-    const f = this.filter.trim().toLowerCase();
-    const constrained = !!f || this.typeFilter !== 'all' || !this.plugin.settings.tree.show_completed;
-    if (!constrained) { this._match = null; return; }
-    const matches = (p) => {
-      if (this.typeFilter !== 'all' && p.fm.type !== this.typeFilter) return false;
-      if (!this.plugin.settings.tree.show_completed && ['done', 'dismissed'].includes(p.fm.status)) return false;
-      if (!f || p.basename.toLowerCase().includes(f)) return true;
-      const tags = p.fm && p.fm.tags;
-      const tagStr = Array.isArray(tags) ? tags.join(' ') : String(tags || '');
-      return tagStr.toLowerCase().includes(f);
-    };
-    const keep = new Set();
-    const hiddenCompleted = new Set();
-    if (!this.plugin.settings.tree.show_completed) {
-      for (const page of this.index.pages) {
-        if (['done', 'dismissed'].includes(page.fm.status)) hiddenCompleted.add(page.path);
-      }
-    }
-    for (const p of this.index.pages) {
-      if (!matches(p)) continue;
-      let cur = p;
-      const guard = new Set();
-      while (cur) {
-        keep.add(cur.path);
-        const up = treeCore.effectiveParent(cur.fm);
-        if (!up) break;
-        const next = this.index.byName.get(up.toLowerCase());
-        if (!next || guard.has(next.path)) break;
-        guard.add(next.path);
-        cur = next;
-      }
-    }
-    this._match = { keep, hiddenCompleted, forceExpand: !!f || this.typeFilter !== 'all' };
-  }
-
-  _renderSummary() {
-    let summary = this._bodyEl.previousElementSibling;
-    if (!summary || !summary.hasClass?.('ir-tree-summary')) summary = this._bodyEl.parentElement.createDiv({ cls: 'ir-tree-summary' });
-    this._bodyEl.parentElement.insertBefore(summary, this._bodyEl);
-    summary.empty();
-    const counts = { category: 0, source: 0, extract: 0, card: 0 };
-    for (const page of this.index.pages) {
-      if (!this.plugin.settings.tree.show_completed && ['done', 'dismissed'].includes(page.fm.status)) continue;
-      counts[page.fm.type] = (counts[page.fm.type] || 0) + 1;
-    }
-    for (const [type, label] of [['category', 'categories'], ['source', 'sources'], ['extract', 'extracts'], ['card', 'cards']]) {
-      const chip = summary.createEl('button', { text: `${TREE_ICONS[type]} ${counts[type]} ${label}` });
-      chip.title = `Show ${label}`;
-      chip.onclick = () => { this.typeFilter = this.typeFilter === type ? 'all' : type; this._render(); };
-    }
-  }
-
-  _renderBulkBar() {
-    if (!this._bulkBar) return;
-    const count = this.selectedPaths.size;
-    this._bulkBar.empty();
-    this._bulkBar.toggleClass('is-active', count > 0);
-    this._bulkBar.createSpan({ cls: 'ir-tree-bulk-count', text: `${count} selected` });
-
-    const rendered = this.renderedSelectablePaths;
-    const allVisibleSelected = rendered.length > 0 && rendered.every(path => this.selectedPaths.has(path));
-    const visible = this._bulkBar.createEl('button', { text: allVisibleSelected ? 'Unselect visible' : 'Select visible' });
-    visible.type = 'button';
-    visible.disabled = rendered.length === 0;
-    visible.onclick = () => {
-      for (const path of rendered) {
-        if (allVisibleSelected) this.selectedPaths.delete(path);
-        else this.selectedPaths.add(path);
-      }
-      this.lastSelectedPath = null;
-      this._renderBody();
-    };
-
-    const done = this._bulkBar.createEl('button', { text: 'Done' });
-    done.type = 'button'; done.disabled = count === 0;
-    done.title = 'Mark selected sources, extracts, and cards done';
-    done.onclick = () => this._runBulkAction('done');
-
-    const reset = this._bulkBar.createEl('button', { text: 'Reset' });
-    reset.type = 'button'; reset.disabled = count === 0;
-    reset.title = 'Make selected items active and clear their scheduling history';
-    reset.onclick = () => this._runBulkAction('reset');
-
-    const clear = this._bulkBar.createEl('button', { text: 'Clear' });
-    clear.type = 'button'; clear.disabled = count === 0;
-    clear.onclick = () => { this.selectedPaths.clear(); this.lastSelectedPath = null; this._renderBody(); };
-  }
-
-  async _runBulkAction(action) {
-    const paths = [...this.selectedPaths];
-    if (!paths.length) return;
-    const changed = action === 'done'
-      ? await this.plugin.markPathsDone(paths)
-      : await this.plugin.resetPaths(paths);
-    if (!changed) return;
-    this.selectedPaths.clear();
-    this.lastSelectedPath = null;
-    this._renderBody();
-  }
-
-  _toggleSelected(path, { range = false } = {}) {
-    if (range && this.lastSelectedPath) {
-      const from = this.renderedSelectablePaths.indexOf(this.lastSelectedPath);
-      const to = this.renderedSelectablePaths.indexOf(path);
-      if (from >= 0 && to >= 0) {
-        const shouldSelect = !this.selectedPaths.has(path);
-        for (const candidate of this.renderedSelectablePaths.slice(Math.min(from, to), Math.max(from, to) + 1)) {
-          if (shouldSelect) this.selectedPaths.add(candidate);
-          else this.selectedPaths.delete(candidate);
-        }
-      }
-    } else if (this.selectedPaths.has(path)) this.selectedPaths.delete(path);
-    else this.selectedPaths.add(path);
-    this.lastSelectedPath = path;
-    this._renderBody();
-  }
-
-  _renderNode(parentEl, page, depth) {
-    if (depth > 50) return;
-    if (this._match && !this._match.keep.has(page.path)) return;
-
-    if (this._match?.hiddenCompleted.has(page.path)) {
-      const promoted = treeCore.flattenedVisibleChildren(
-        this.index, page, this._match.keep, this._match.hiddenCompleted
-      );
-      for (const child of promoted) this._renderNode(parentEl, child, depth);
-      return;
-    }
-
-    const key = page.path;
-    const children = treeCore.flattenedVisibleChildren(
-      this.index, page, this._match?.keep || null, this._match?.hiddenCompleted || null
-    );
-    const hasChildren = children.length > 0;
-    const expanded = !!this._match?.forceExpand || this.plugin.isExpanded(key);
-
-    const row = parentEl.createDiv({ cls: 'ir-tree-row' });
-    row.dataset.irPath = page.path;
-    // Indent scales with tree depth, so it stays inline via a CSS var.
-    row.style.setProperty('--ir-tree-depth', String(depth));
-
-    const tw = row.createSpan({ cls: 'ir-tree-twisty', text: hasChildren ? (expanded ? '▼' : '▶') : '' });
-    if (hasChildren) tw.onclick = (e) => { e.stopPropagation(); this.plugin.toggleExpanded(key); this._renderBody(); };
-
-    const selectable = this.mode === 'main' && ['source', 'extract', 'card'].includes(page.fm.type);
-    if (selectable) {
-      this.renderedSelectablePaths.push(page.path);
-      const checkbox = row.createEl('input', { cls: 'ir-tree-select', type: 'checkbox' });
-      checkbox.checked = this.selectedPaths.has(page.path);
-      checkbox.draggable = false;
-      checkbox.setAttribute('aria-label', `Select ${page.basename}`);
-      checkbox.onpointerdown = event => event.stopPropagation();
-      checkbox.onclick = event => {
-        event.preventDefault();
-        event.stopPropagation();
-        this._toggleSelected(page.path, { range: event.shiftKey });
-      };
-      row.toggleClass('is-selected', checkbox.checked);
-    }
-
-    row.createSpan({ cls: 'ir-tree-icon', text: TREE_ICONS[page.fm.type] || '•' });
-    row.createSpan({ cls: 'ir-tree-title', text: page.basename });
-
-    const parentName = treeCore.effectiveParent(page.fm);
-    if (parentName && !this.index.byName.has(parentName.toLowerCase())) {
-      const w = row.createSpan({ cls: 'ir-tree-warn', text: '⚠' });
-      w.title = `Parent not found: ${parentName}`;
-    }
-
-    if (this.mode === 'main') {
-      if (page.fm.type !== 'category') {
-        row.createSpan({ cls: 'ir-tree-pri', text: `p${page.fm.priority ?? '?'}` });
-      }
-      if (hasChildren) {
-        const cc = row.createSpan({ cls: 'ir-tree-count', text: String(children.length) });
-        if (children.length > this.plugin.settings.tree.child_warn_threshold) cc.addClass('ir-tree-count-warn');
-      }
-      const status = row.createSpan({ cls: `ir-tree-status is-${page.fm.status || 'active'}`, text: page.fm.status || 'active' });
-      status.title = page.fm.next_review ? `Next review: ${page.fm.next_review}` : 'No review date';
-      this._attachDrag(row, page);
-      this._attachActions(row, page);
-    }
-
-    row.tabIndex = 0;
-    row.setAttribute('role', 'treeitem');
-    row.setAttribute('aria-expanded', hasChildren ? String(expanded) : 'false');
-    row.setAttribute('aria-selected', String(this.selectedPaths.has(page.path)));
-    row.onclick = (event) => {
-      if (event.target.closest('button, input, .ir-tree-twisty')) return;
-      if (selectable && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        this._toggleSelected(page.path, { range: event.shiftKey });
-        return;
-      }
-      this._openPage(page);
-    };
-    row.onkeydown = (event) => {
-      if (event.key === 'Enter') { event.preventDefault(); this._openPage(page); }
-      if (hasChildren && event.key === 'ArrowRight' && !expanded) { event.preventDefault(); this.plugin.toggleExpanded(key); this._renderBody(); }
-      if (hasChildren && event.key === 'ArrowLeft' && expanded) { event.preventDefault(); this.plugin.toggleExpanded(key); this._renderBody(); }
-    };
-
-    if (expanded && hasChildren) {
-      for (const c of children) this._renderNode(parentEl, c, depth + 1);
-    }
-  }
-
-  _renderUnfiled(body, loose) {
-    const kept = this._match ? loose.filter(p => this._match.keep.has(p.path)) : loose;
-    const visible = [];
-    for (const page of kept) {
-      if (this._match?.hiddenCompleted.has(page.path)) {
-        visible.push(...treeCore.flattenedVisibleChildren(
-          this.index, page, this._match.keep, this._match.hiddenCompleted
-        ));
-      } else visible.push(page);
-    }
-    if (!visible.length) return;
-    const key = '::unfiled::';
-    const expanded = !!this._match?.forceExpand || this.plugin.isExpanded(key);
-    const row = body.createDiv({ cls: 'ir-tree-row ir-tree-unfiled' });
-    const tw = row.createSpan({ cls: 'ir-tree-twisty', text: expanded ? '▼' : '▶' });
-    tw.onclick = (e) => { e.stopPropagation(); this.plugin.toggleExpanded(key); this._renderBody(); };
-    row.createSpan({ cls: 'ir-tree-icon', text: '📥' });
-    row.createSpan({ cls: 'ir-tree-title', text: `Unfiled (${visible.length})` });
-    if (expanded) for (const p of visible) this._renderNode(body, p, 1);
-  }
-
-  _setExpandAll(on) {
-    if (!on) { this.plugin.settings.tree.expanded = []; this.plugin.saveSettings(); return; }
-    const keys = ['::unfiled::'];
-    for (const p of this.index.pages) {
-      if ((this.index.childrenOf.get(p.basename.toLowerCase()) || []).length) keys.push(p.path);
-    }
-    this.plugin.settings.tree.expanded = keys;
-    this.plugin.saveSettings();
-  }
-
-  async _openPage(page) {
-    let leaf = this.contentLeaf;
-    if (!leaf || !leaf.view) {
-      leaf = this.plugin.app.workspace.getLeaf('tab');
-      this.contentLeaf = leaf;
-    }
-    await leaf.openFile(page.tfile, { active: true });
-    this.plugin.app.workspace.revealLeaf(leaf);
-    if (page.fm.type === 'source') {
-      this.plugin.app.commands.executeCommandById(`${this.plugin.manifest.id}:jump-to-read-point`);
-    }
-  }
-
-  _attachDrag(row, page) {
-    row.draggable = true;
-    row.addEventListener('dragstart', (e) => {
-      e.dataTransfer.setData('text/ir-path', page.path);
-      e.dataTransfer.effectAllowed = 'move';
-    });
-    if (page.fm.type === 'card') return;   // cards are leaves, never drop targets
-    row.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); row.addClass('ir-tree-drop'); });
-    row.addEventListener('dragleave', () => row.removeClass('ir-tree-drop'));
-    row.addEventListener('drop', async (e) => {
-      e.preventDefault(); e.stopPropagation();
-      row.removeClass('ir-tree-drop');
-      const src = e.dataTransfer.getData('text/ir-path');
-      if (!src || src === page.path) return;
-      await this.plugin.reparent(src, page.basename);
-      this._renderBody();
-    });
-  }
-
-  _attachActions(row, page) {
-    const actions = row.createDiv({ cls: 'ir-tree-actions' });
-    actions.addEventListener('pointerdown', event => event.stopPropagation());
-    actions.addEventListener('click', event => event.stopPropagation());
-    const move = actions.createEl('button', { text: 'Move' });
-    move.type = 'button'; move.draggable = false; move.title = 'Move under another node';
-    move.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await this.plugin.reparentPath(page.path); this._renderBody(); };
-    const up = actions.createEl('button', { text: '↑' });
-    up.type = 'button'; up.draggable = false; up.title = 'Move up';
-    up.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await this.plugin.reorderSibling(page.path, -1); this._renderBody(); };
-    const down = actions.createEl('button', { text: '↓' });
-    down.type = 'button'; down.draggable = false; down.title = 'Move down';
-    down.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await this.plugin.reorderSibling(page.path, +1); this._renderBody(); };
-    const ren = actions.createEl('button', { text: '✎' });
-    ren.type = 'button'; ren.draggable = false; ren.title = 'Rename';
-    ren.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await this.plugin.renameTreeNode(page.path); this._renderBody(); };
-    if (['source', 'extract', 'card'].includes(page.fm.type)) {
-      if (page.fm.status !== 'done') {
-        const done = actions.createEl('button', { text: '✓' });
-        done.type = 'button'; done.draggable = false; done.title = 'Mark done';
-        done.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await this.plugin.markPathsDone([page.path]); this._renderBody(); };
-      }
-      const reset = actions.createEl('button', { text: '↺' });
-      reset.type = 'button'; reset.draggable = false; reset.title = 'Reset scheduling and make active';
-      reset.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await this.plugin.resetPaths([page.path]); this._renderBody(); };
-    }
-    if (page.fm.type !== 'card') {
-      const dis = actions.createEl('button', { text: '✕' });
-      dis.type = 'button'; dis.draggable = false; dis.title = 'Dismiss';
-      dis.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await this.plugin.dismissTreeNode(page.path); this._renderBody(); };
-    }
-  }
-}
 
 class IncrementalReadingPlugin extends Plugin {
   async onload() {
@@ -2477,6 +1670,11 @@ class IncrementalReadingPlugin extends Plugin {
     for (const key of Object.keys(DEFAULT_SETTINGS)) {
       this.settings[key] = Object.assign({}, DEFAULT_SETTINGS[key], this.settings[key] || {});
     }
+    // Retired settings from older data.json files are ignored (never crash):
+    // external SR engine selector, knowledge-tree UI state, duration calibration.
+    if (this.settings.cards && typeof this.settings.cards === 'object') delete this.settings.cards.engine;
+    delete this.settings.tree;
+    delete this.settings.calibration;
     // Old legacy/shadow preferences are converted (and saved) to MF-US-1 so no
     // later code path can resurrect an old algorithm.
     this._mfUs1ConvertPersistedMode();
@@ -2491,9 +1689,6 @@ class IncrementalReadingPlugin extends Plugin {
     this.collectionRenderDeferrals = 0;
     this.directQueueNavigation = false;
     this.directQueueNavigationDepth = 0;
-    this.pendingSpacedRepetitionReview = null;
-    this.spacedRepetitionCloseGeneration = 0;
-    this.spacedRepetitionCloseAttempt = 0;
     this.sessionSaveTimer = null;
     this.mfUs1Lifecycle = null;
     this.mfUs1AsyncLifecycle = null;
@@ -2524,7 +1719,6 @@ class IncrementalReadingPlugin extends Plugin {
       console.error('[IR] MF-US-1 async lifecycle unavailable', error);
       this.mfUs1AsyncLifecycle = null;
     }
-    this.treeIndexCache = null;
     this.duePoolCache = null;
     this.registerEvent(this.app.metadataCache.on('changed', file => {
       this._refreshExcerptViews(file);
@@ -2535,15 +1729,10 @@ class IncrementalReadingPlugin extends Plugin {
       if (next === null) this.irMetadataSignatures.delete(file.path);
       else this.irMetadataSignatures.set(file.path, next);
       this.irRowsCache = null;
-      this.treeIndexCache = null;
-      this.duePoolCache = null;
+        this.duePoolCache = null;
       this.irCollectionRevision++;
     }));
     this.registerEvent(this.app.vault.on('modify', file => {
-      const pending = this.pendingSpacedRepetitionReview;
-      if (pending?.path === file.path && pending.expiresAt > Date.now()) {
-        this._confirmSpacedRepetitionReview(file, pending);
-      }
       if (!isPathInIRCollection(this.settings, file.path)) return;
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(file.path);
@@ -2555,7 +1744,6 @@ class IncrementalReadingPlugin extends Plugin {
     this.registerEvent(this.app.vault.on('delete', file => {
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(file.path);
-      if (this.pendingSpacedRepetitionReview?.path === file.path) this.pendingSpacedRepetitionReview = null;
       if (isPathInIRCollection(this.settings, file?.path)) this._invalidateIRCollection(true);
     }));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
@@ -2563,14 +1751,11 @@ class IncrementalReadingPlugin extends Plugin {
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(oldPath);
       this.cardScheduleSignatures.delete(file.path);
-      if (this.pendingSpacedRepetitionReview?.path === oldPath) this.pendingSpacedRepetitionReview.path = file.path;
       if (isPathInIRCollection(this.settings, oldPath)
           || isPathInIRCollection(this.settings, file?.path)) this._invalidateIRCollection(true);
     }));
     await this.pluginData.update('settings', () => this.settings);
     this.registerView(IR_QUEUE_VIEW_TYPE, leaf => new IRQueueView(leaf, this));
-    this.registerView(KNOWLEDGE_TREE_VIEW_TYPE, leaf => new KnowledgeTreeView(leaf, this, 'main'));
-    this.registerView(KNOWLEDGE_TREE_SIDEBAR_TYPE, leaf => new KnowledgeTreeView(leaf, this, 'sidebar'));
     this.registerEvent(this.app.workspace.on('file-open', () => this._refreshExcerptViews()));
     this.registerEvent(this.app.workspace.on('layout-change', () => this._refreshExcerptViews()));
     const cmd = (id, name, callback) => this.addCommand({ id, name, callback });
@@ -2746,7 +1931,6 @@ class IncrementalReadingPlugin extends Plugin {
       { label: 'Open parent', run: () => this.openParent() },
       { label: 'Toggle read-point', run: () => this.toggleReadPoint() },
       { label: 'Jump to read-point', run: () => this.jumpToReadPoint() },
-      { label: 'Add timeline checkpoint', run: () => this.addCheckpoint() },
     ]);
   }
 
@@ -2755,8 +1939,6 @@ class IncrementalReadingPlugin extends Plugin {
       { label: 'Dashboard', run: () => this.openDashboard() },
       { label: 'Stats and analytics', run: () => this.openDashboard('stats') },
       { label: 'Reading queue sidebar', run: () => this._activateQueueView() },
-      { label: 'Knowledge tree', run: () => this._activateKnowledgeTree() },
-      { label: 'Knowledge tree sidebar', run: () => this._activateKnowledgeTreeSidebar() },
       { label: 'User guide', run: () => this.openUserGuide() },
     ]);
   }
@@ -2768,8 +1950,6 @@ class IncrementalReadingPlugin extends Plugin {
       { label: 'Postpone subtree', run: () => this.postponeSubtree() },
       { label: 'Split article on H2 headings', run: () => this.splitArticle() },
       { label: 'Split book into chapters', run: () => this.splitBook() },
-      { label: 'New category', run: async () => { await this.createCategory(); this._refreshTreeViews(); } },
-      { label: 'Move active element under…', run: async () => { await this.reparentActive(); this._refreshTreeViews(); } },
       { label: 'Export inline cards to Spaced Repetition', run: () => this.seedInlineCards() },
       { label: 'Migrate legacy cards to Spaced Repetition', run: () => this.migrateLegacyCards() },
       { label: 'Performance diagnostics', run: () => this.performanceDiagnostics() },
@@ -2924,95 +2104,11 @@ class IncrementalReadingPlugin extends Plugin {
     notifyUser(`Migrated ${migrated} card${migrated === 1 ? '' : 's'} to Spaced Repetition${skipped ? `; skipped ${skipped}` : ''}.`);
   }
 
-  reviewCards() {
-    if (!this.app.commands.executeCommandById(SPACED_REPETITION_REVIEW_COMMAND)) {
-      notifyUser('Spaced Repetition is still starting. Reload Obsidian and try again.');
-    }
-  }
-
-  async reviewCardsInNote(file = this.app.workspace.getActiveFile()) {
-    const active = file;
-    const generation = ++this.spacedRepetitionCloseGeneration;
-    let baseline = active ? this.cardScheduleSignatures.get(active.path) : null;
-    if (active) {
-      if (baseline == null) {
-        try {
-          baseline = spacedRepetitionScheduleSignature(await this.app.vault.cachedRead(active));
-        } catch (error) {
-          console.error('[IR] could not read Spaced Repetition baseline', error);
-          baseline = '';
-        }
-      }
-    }
-    this.pendingSpacedRepetitionReview = active
-      ? { path: active.path, baseline, reviewed: false, expiresAt: Date.now() + 10 * 60 * 1000, generation, verifying: false }
-      : null;
-    if (!this.app.commands.executeCommandById(SPACED_REPETITION_NOTE_COMMAND)) {
-      this.pendingSpacedRepetitionReview = null;
-      notifyUser('Open a card note, then try again after Spaced Repetition has initialized.');
-    }
-  }
-
-  async _confirmSpacedRepetitionReview(file, pending) {
-    if (pending.verifying) return;
-    pending.verifying = true;
-    try {
-      const content = await this.app.vault.cachedRead(file);
-      if (this.pendingSpacedRepetitionReview?.generation !== pending.generation) return;
-      const signature = spacedRepetitionScheduleSignature(content);
-      if (signature === pending.baseline) return;
-      pending.baseline = signature;
-      pending.reviewed = true;
-      this._closeSpacedRepetitionDeckMenuWhenReady(pending.generation);
-    } catch (error) {
-      console.error('[IR] could not verify Spaced Repetition review', error);
-    } finally {
-      if (this.pendingSpacedRepetitionReview?.generation === pending.generation) pending.verifying = false;
-    }
-  }
-
-  _closeSpacedRepetitionDeckMenuWhenReady(generation) {
-    const attempt = ++this.spacedRepetitionCloseAttempt;
-    const deadline = Date.now() + 5000;
-    const check = () => {
-      if (generation !== this.spacedRepetitionCloseGeneration
-          || attempt !== this.spacedRepetitionCloseAttempt) return;
-      const tabLeaves = this.app.workspace.getLeavesOfType(SPACED_REPETITION_TAB_VIEW);
-      const modal = activeDocument.querySelector('#sr-modal-view');
-      if (!tabLeaves.length && !modal) return;
-
-      const deckMenu = activeDocument.querySelector('.sr-deck-container:not(.sr-is-hidden)');
-      if (deckMenu) {
-        const pending = this.pendingSpacedRepetitionReview?.generation === generation
-          ? this.pendingSpacedRepetitionReview
-          : null;
-        for (const leaf of tabLeaves) leaf.detach();
-        const closeButton = (modal?.closest('.modal-container') || modal)
-          ?.querySelector('.modal-close-button');
-        closeButton?.click();
-        if (pending?.reviewed) this.consumeSessionItem(pending.path, { background: true });
-        if (pending) this.pendingSpacedRepetitionReview = null;
-        this.spacedRepetitionCloseGeneration++;
-        if (pending?.reviewed) notifyUser('Card reviewed. Run Next element when you are ready.');
-        return;
-      }
-      if (Date.now() < deadline) window.setTimeout(check, 50);
-    };
-    window.setTimeout(check, 50);
-  }
-
   openUserGuide() {}
-
-  isSpacedRepetitionReady() {
-    const commands = this.app.commands.listCommands?.() || [];
-    const ids = new Set(commands.map(command => command.id));
-    return ids.has(SPACED_REPETITION_REVIEW_COMMAND) && ids.has(SPACED_REPETITION_NOTE_COMMAND);
-  }
 
   runSetupCheck() {
     const issues = [];
     const notes = [];
-    if (!this.isSpacedRepetitionReady()) issues.push('Enable Spaced Repetition for card review.');
     const vaultPaths = [
       ['Sources', this.sourcesFolder()],
       ['Extracts', this.extractsFolder()],
@@ -3042,7 +2138,7 @@ class IncrementalReadingPlugin extends Plugin {
       return false;
     }
     const detail = notes.length ? `\n${notes.join('\n')}` : '';
-    notifyUser(`Setup ready. Date format: ${configuredDateFormat(this.settings)}. Spaced Repetition is available.${detail}`, 8000);
+    notifyUser(`Setup ready. Date format: ${configuredDateFormat(this.settings)}. Built-in FSRS is ready.${detail}`, 8000);
     return true;
   }
 
@@ -3070,13 +2166,6 @@ class IncrementalReadingPlugin extends Plugin {
           if (!fm[key]) continue;
           const next = dateCore.reformatDate(fm[key], fromFormat, toFormat);
           if (next !== fm[key]) { fm[key] = next; changed++; }
-        }
-        if (Array.isArray(fm.checkpoints)) {
-          for (const checkpoint of fm.checkpoints) {
-            if (!checkpoint?.date) continue;
-            const next = dateCore.reformatDate(checkpoint.date, fromFormat, toFormat);
-            if (next !== checkpoint.date) { checkpoint.date = next; changed++; }
-          }
         }
       });
     }
@@ -3107,7 +2196,6 @@ class IncrementalReadingPlugin extends Plugin {
       this.irMetadataSignatures.clear();
     }
     this.irRowsCache = null;
-    this.treeIndexCache = null;
     this.duePoolCache = null;
     this.irCollectionRevision++;
   }
@@ -3178,7 +2266,7 @@ class IncrementalReadingPlugin extends Plugin {
       const byPath = new Map(rows.map(row => [row.tfile.path, row]));
       const topics = (source.queue.selected || []).map(item => byPath.get(item.path)).filter(Boolean);
       const cards = [];
-      if (this.settings.queue.mix_cards !== false && this.isSpacedRepetitionReady()) {
+      if (this.settings.queue.mix_cards !== false) {
         const cardRows = rows.filter(row => row.fm && row.fm.type === 'card');
         const dueCards = await filterAsyncConcurrent(cardRows, async item => this._cardIsDue(item.tfile, today));
         cards.push(...dueCards);
@@ -3187,7 +2275,7 @@ class IncrementalReadingPlugin extends Plugin {
       return skipCurrent && active ? pool.filter(item => item.tfile.path !== active.path) : pool;
     }
     const mixCards = this.settings.queue.mix_cards !== false;
-    const srReady = mixCards && this.isSpacedRepetitionReady();
+    const srReady = mixCards;
     const key = `${dateKey}:${this.irCollectionRevision}:${mixCards}:${srReady}`;
     if (this.duePoolCache?.key !== key) {
       const promise = (async () => {
@@ -3240,7 +2328,7 @@ class IncrementalReadingPlugin extends Plugin {
       if (!isActiveIR(f)) continue;
       if (f.last_reviewed === todayStr) continue;
       if (f.type === 'card') {
-        if (this.settings.queue.mix_cards === false || !this.isSpacedRepetitionReady()) continue;
+        if (this.settings.queue.mix_cards === false) continue;
       } else if (this._mfUs1EffectiveMode() === 'unified') {
         // Authoritative filter: the snapshot entry must still be a migrated,
         // writable topic. Do not re-filter with the legacy next_review date.
@@ -3329,25 +2417,13 @@ class IncrementalReadingPlugin extends Plugin {
       const view = leaf.view;
       if (view?.needsRowsRender) view._scheduleRowsRender('grade-complete');
     }
-    for (const type of [KNOWLEDGE_TREE_VIEW_TYPE, KNOWLEDGE_TREE_SIDEBAR_TYPE]) {
-      for (const leaf of this.app.workspace.getLeavesOfType(type)) {
-        if (leaf.view?.needsRender) leaf.view._requestBodyRender();
-      }
-    }
   }
 
-  _markCollectionViewsStale({ queue = true, dashboard = true, tree = false } = {}) {
+  _markCollectionViewsStale({ queue = true, dashboard = true } = {}) {
     if (queue) {
       for (const leaf of this.app.workspace.getLeavesOfType(IR_QUEUE_VIEW_TYPE)) {
         leaf.view?._invalidateQueueModel?.();
         if (leaf.view) leaf.view.needsRowsRender = true;
-      }
-    }
-    if (tree) {
-      for (const type of [KNOWLEDGE_TREE_VIEW_TYPE, KNOWLEDGE_TREE_SIDEBAR_TYPE]) {
-        for (const leaf of this.app.workspace.getLeavesOfType(type)) {
-          if (leaf.view) leaf.view.needsRender = true;
-        }
       }
     }
   }
@@ -3686,63 +2762,6 @@ class IncrementalReadingPlugin extends Plugin {
     return applied;
   }
 
-  async _dismissTreeNodeUnified(path) {
-    this._mfUs1RefreshRows();
-    const { runStateAction } = require('./src/integration/state-actions-host.js');
-    const file = this.app.vault.getAbstractFileByPath(path);
-    const fm = file ? getFm(this.app, file) : null;
-    if (!file || !fm || (fm.type !== 'source' && fm.type !== 'extract')) { notifyUser('只能移出来源或摘录。'); return false; }
-    const result = await runStateAction({
-      run: (descriptor, legacyWriter) => this._mfUs1RunLegacy(descriptor, legacyWriter),
-      type: 'DISMISS',
-      file,
-      fm,
-      today: this._mfUs1IsoToday(),
-    });
-    this._mfUs1ShowActionResult(result);
-    return ['applied', 'duplicate', 'legacy'].includes(result.status);
-  }
-
-  async _addCheckpointUnified(noteOverride) {
-    const active = this.app.workspace.getActiveFile();
-    if (!active) { notifyUser('No active file'); return null; }
-    const cache = this.app.metadataCache.getFileCache(active);
-    const fmBefore = cache?.frontmatter;
-    if (!isActiveIR(fmBefore) || fmBefore.type === 'card') {
-      notifyUser('Checkpoints apply to sources and extracts only.');
-      return null;
-    }
-    if (typeof noteOverride === 'string' && /^\d+d::/.test(noteOverride)) {
-      // Interval overrides are scheduling writes: no accepted event exists, so
-      // Unified refuses instead of silently rewriting the interval.
-      notifyUser('Unified 下检查点不能修改学习间隔（请使用排期/延期事件）。', 9000);
-      return null;
-    }
-    let note = noteOverride;
-    if (note == null) {
-      note = await new Promise(resolve => {
-        new TextPromptModal(this.app, 'Checkpoint note', '', resolve).open();
-      });
-    }
-    if (note == null) return null;
-    const editor = this.app.workspace.activeEditor?.editor;
-    const line = editor ? editor.getCursor().line : 0;
-    const revisionBefore = Number(fmBefore.mf_revision);
-
-    await this.app.fileManager.processFrontMatter(active, (fmw) => {
-      fmw.checkpoints = Array.isArray(fmw.checkpoints) ? fmw.checkpoints : [];
-      fmw.checkpoints.push({ date: todayDateString(this.settings), line, note: String(note) });
-    });
-
-    const fmAfter = this.app.metadataCache.getFileCache(active)?.frontmatter || {};
-    if (Number(fmAfter.mf_revision) !== revisionBefore) {
-      notifyUser('检查点已保存，但检测到并发的调度修改，请核对最新状态。', 10000);
-    } else {
-      notifyUser('检查点已保存（仅阅读元数据，调度字段未变）。');
-    }
-    return { ok: true, note: String(note), line, revisionBefore };
-  }
-
   async boostUnified() {
     const boostActive = this.app.workspace.getActiveFile ? this.app.workspace.getActiveFile() : null;
     const boostIndex = await this._mfUs1WaitForIRIndex(boostActive);
@@ -3833,7 +2852,6 @@ class IncrementalReadingPlugin extends Plugin {
     // row would otherwise report the pre-write mf_not_before / priority.
     this.irFilesCache = null;
     this.irRowsCache = null;
-    this.treeIndexCache = null;
     this.duePoolCache = null;
   }
 
@@ -4359,7 +3377,6 @@ class IncrementalReadingPlugin extends Plugin {
     this.__mfUs1SuspendedNotified = null;
     if (typeof this.saveSettings === 'function') await this.saveSettings();
     this._refreshExcerptViews();
-    if (typeof this._refreshTreeViews === 'function') this._refreshTreeViews();
     if (!this.mfUs1AutoStartBusy) notifyUser('Unified 已激活（本次会话）；可在设置中切换算法。', 12000);
     return { ok: true, session: coordinator.currentSession() };
   }
@@ -4460,7 +3477,6 @@ class IncrementalReadingPlugin extends Plugin {
     }
     const result = await this._mfUs1AutoStartRuntime();
     this._refreshExcerptViews();
-    if (typeof this._refreshTreeViews === 'function') this._refreshTreeViews();
     if (!result.ok && result.reason !== 'E_ALREADY_RUNNING') notifyUser(`MF-US-1 写入当前被阻断：${(result.blockers || [result.reason]).join('、')}`, 12000);
     return result;
   }
@@ -4538,7 +3554,6 @@ class IncrementalReadingPlugin extends Plugin {
     this.mfUs1Suspended = true;
     this._mfUs1HostInstance = null;
     this._refreshExcerptViews();
-    if (typeof this._refreshTreeViews === 'function') this._refreshTreeViews();
     notifyUser('Unified 授权已立即撤销：后续 Unified 写入将被拒绝，现场保持不变。', 14000);
     return { ok: true, tokenRevoked: true, hadSession: revoked.revoked, suspended: true };
   }
@@ -5010,7 +4025,7 @@ class IncrementalReadingPlugin extends Plugin {
     // Reading progress is metadata, not scheduling: in Unified mode the
     // ADVANCED event does not touch read_point, so capture the current native
     // PDF page here after a successful grade.
-    if (result && fm && fm.type === 'source' && (fm.pdf_path || fm.pdf_vault_path || fm.sioyek_path)) {
+    if (result && fm && fm.type === 'source' && (fm.pdf_path || fm.pdf_vault_path)) {
       try {
         const page = typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(file) : null;
         if (Number(page) > 0 && Number(page) !== Number(fm.read_point)) {
@@ -5049,7 +4064,7 @@ class IncrementalReadingPlugin extends Plugin {
       newReadPointSeconds = parsed;
     }
 
-    const isMarkdownSource = fm.type === 'source' && !fm.total_pages && !fm.pdf_path && !fm.pdf_vault_path && !fm.sioyek_path;
+    const isMarkdownSource = fm.type === 'source' && !fm.total_pages && !fm.pdf_path && !fm.pdf_vault_path;
     if (isMarkdownSource) {
       const currentContent = await this.app.vault.cachedRead(file);
       if (!previousReadPointLine) previousReadPointLine = markerLineNumber(currentContent);
@@ -5195,7 +4210,7 @@ class IncrementalReadingPlugin extends Plugin {
     return { from: round4(cur), to: round4(next) };
   }
 
-  // ---- Sidebar queue + checkpoints ---------------------------------------
+  // ---- Sidebar queue ------------------------------------------------------
 
   async _activateQueueView() {
     if (!this.settings.queue.sidebar_enabled) {
@@ -5210,188 +4225,6 @@ class IncrementalReadingPlugin extends Plugin {
     const leaf = this.app.workspace.getRightLeaf(false);
     await leaf.setViewState({ type: IR_QUEUE_VIEW_TYPE });
     this.app.workspace.revealLeaf(leaf);
-  }
-
-  async _activateKnowledgeTree() {
-    const existing = this.app.workspace.getLeavesOfType(KNOWLEDGE_TREE_VIEW_TYPE);
-    if (existing.length) { this.app.workspace.revealLeaf(existing[0]); return; }
-    const leaf = this.app.workspace.getLeaf('tab');
-    await leaf.setViewState({ type: KNOWLEDGE_TREE_VIEW_TYPE, active: true });
-    this.app.workspace.revealLeaf(leaf);
-  }
-
-  async _activateKnowledgeTreeSidebar() {
-    const existing = this.app.workspace.getLeavesOfType(KNOWLEDGE_TREE_SIDEBAR_TYPE);
-    if (existing.length) { this.app.workspace.revealLeaf(existing[0]); return; }
-    const leaf = this.app.workspace.getLeftLeaf(false);
-    await leaf.setViewState({ type: KNOWLEDGE_TREE_SIDEBAR_TYPE, active: true });
-    this.app.workspace.revealLeaf(leaf);
-  }
-
-  _refreshTreeViews() {
-    for (const t of [KNOWLEDGE_TREE_VIEW_TYPE, KNOWLEDGE_TREE_SIDEBAR_TYPE]) {
-      for (const leaf of this.app.workspace.getLeavesOfType(t)) {
-        const v = leaf.view;
-        if (v && typeof v._renderBody === 'function') v._renderBody();
-        else if (v && typeof v._render === 'function') v._render();
-      }
-    }
-  }
-
-  isExpanded(key) { return (this.settings.tree.expanded || []).includes(key); }
-
-  toggleExpanded(key) {
-    const arr = this.settings.tree.expanded || (this.settings.tree.expanded = []);
-    const i = arr.indexOf(key);
-    if (i >= 0) arr.splice(i, 1); else arr.push(key);
-    this.saveSettings();
-  }
-
-  // Build the tree index from every IR element. Duplicate basenames stay visible
-  // as roots and cannot be used as parents until the user gives them unique names.
-  buildTreeIndex() {
-    if (this.treeIndexCache?.revision === this.irCollectionRevision) return this.treeIndexCache.index;
-    const pages = [];
-    for (const { tfile: f, fm } of this.getIRRows()) {
-      const t = fm.type;
-      if (t !== 'category' && t !== 'source' && t !== 'extract' && t !== 'card') continue;
-      pages.push({ path: f.path, basename: f.basename, fm, tfile: f });
-    }
-    const index = treeCore.buildTreeIndex(pages);
-    this.treeIndexCache = { revision: this.irCollectionRevision, index };
-    return index;
-  }
-
-  async createCategory(parentName = null) {
-    const name = await askText(this.app, 'Category name', '');
-    if (!name) return null;
-    const safe = slugifyForFolder(name);
-    if (!safe) { notifyUser('Invalid category name'); return null; }
-    await ensureFolder(this.app, this.categoriesFolder());
-    const path = `${this.categoriesFolder()}/${safe}.md`;
-    if (this.app.vault.getAbstractFileByPath(path)) { notifyUser('Category already exists'); return null; }
-    const fm = ['---', 'type: category'];
-    if (parentName) fm.push(`parent: ${JSON.stringify(`[[${parentName}]]`)}`);
-    fm.push('tree_order: 0', 'tags:', '  - incremental-reading', '  - ir/category', '---', '', `# ${name}`, '');
-    const file = await this.app.vault.create(path, fm.join('\n'));
-    notifyUser(`Category created: ${name}`);
-    return file;
-  }
-
-  async reparent(childPath, newParentName) {
-    const child = this.app.vault.getAbstractFileByPath(childPath);
-    if (!child) { notifyUser('Node not found'); return; }
-    const idx = this.buildTreeIndex();
-    if (newParentName && idx.duplicates.has(newParentName.toLowerCase())) {
-      notifyUser(`Refused: more than one node is named "${newParentName}"`); return;
-    }
-    if (newParentName && treeCore.wouldCreateCycle(idx, child.basename, newParentName)) {
-      notifyUser('Refused: would create a cycle'); return;
-    }
-    await this.app.fileManager.processFrontMatter(child, (fm) => {
-      if (newParentName) {
-        fm.parent = `[[${newParentName}]]`;
-        delete fm.tree_root;
-      } else {
-        delete fm.parent;
-        fm.tree_root = true;
-      }
-    });
-    notifyUser(newParentName ? `Moved under ${newParentName}` : 'Moved to top level');
-    this._refreshTreeViews();
-  }
-
-  async reparentActive() {
-    const active = this.app.workspace.getActiveFile();
-    if (!active || active.extension !== 'md') { notifyUser('No active markdown element'); return; }
-    return await this.reparentPath(active.path);
-  }
-
-  async reparentPath(path) {
-    const active = this.app.vault.getAbstractFileByPath(path);
-    if (!active || active.extension !== 'md') { notifyUser('Tree node not found'); return false; }
-    const fm = getFm(this.app, active);
-    if (!fm || !['category', 'source', 'extract', 'card'].includes(fm.type)) {
-      notifyUser('Node is not an incremental reading element'); return false;
-    }
-    const idx = this.buildTreeIndex();
-    const candidates = idx.pages.filter(p =>
-      p.fm.type !== 'card' && p.path !== active.path && !idx.duplicates.has(p.basename.toLowerCase()));
-    const displays = candidates.map(p => `${TREE_ICONS[p.fm.type] || '•'} ${p.basename}`);
-    const values = candidates.map(p => p.basename);
-    displays.unshift('⤴ (top level / Unfiled)');
-    values.unshift('::root::');
-    const picked = await pickFromList(this.app, displays, values, 'Move under…');
-    if (picked == null) return false;
-    await this.reparent(active.path, picked === '::root::' ? null : picked);
-    return true;
-  }
-
-  async reorderSibling(path, dir) {
-    const f = this.app.vault.getAbstractFileByPath(path);
-    if (!f) return;
-    const idx = this.buildTreeIndex();
-    const page = treeCore.pageByPath(idx, path);
-    if (!page) { notifyUser('Tree node not found'); return false; }
-    const parentName = treeCore.effectiveParent(page.fm);
-    let siblings;
-    if (parentName) {
-      siblings = idx.childrenOf.get(parentName.toLowerCase()) || [];
-    } else {
-      // Root level renders in two visual groups: top-level categories, and the
-      // Unfiled bucket (everything else). Reorder within the moved node's own group
-      // so ↑/↓ matches what the user sees.
-      const isCatRoot = (p) => p.fm.type === 'category' && !treeCore.effectiveParent(p.fm);
-      const movedIsCatRoot = isCatRoot(page);
-      siblings = idx.roots.filter(p => isCatRoot(p) === movedIsCatRoot);
-    }
-    const order = siblings.map(s => ({ path: s.path, tree_order: s.fm && s.fm.tree_order }));
-    const curIdx = order.findIndex(s => s.path === path);
-    if (curIdx < 0) { notifyUser('Could not locate this node among its siblings'); return false; }
-    const targetIndex = curIdx + dir;
-    if (targetIndex < 0 || targetIndex >= order.length) {
-      notifyUser(dir < 0 ? 'Already the first sibling' : 'Already the last sibling');
-      return false;
-    }
-    const writes = treeCore.computeReorder(order, path, targetIndex);
-    for (const w of writes) {
-      const tf = this.app.vault.getAbstractFileByPath(w.path);
-      if (tf) await this.app.fileManager.processFrontMatter(tf, (fm) => { fm.tree_order = w.tree_order; });
-    }
-    this._refreshTreeViews();
-    return true;
-  }
-
-  async renameTreeNode(path) {
-    const f = this.app.vault.getAbstractFileByPath(path);
-    if (!f) return;
-    const next = await askText(this.app, 'New name', f.basename);
-    if (!next || next === f.basename) return;
-    const safe = slugifyForFolder(next);
-    if (!safe) { notifyUser('Invalid name'); return; }
-    const dir = f.parent ? f.parent.path : '';
-    const newPath = (dir ? dir + '/' : '') + safe + '.md';
-    if (this.app.vault.getAbstractFileByPath(newPath)) { notifyUser('A file with that name exists'); return; }
-    await this.app.fileManager.renameFile(f, newPath);
-    notifyUser(`Renamed to ${safe}`);
-    this._refreshTreeViews();
-  }
-
-  async dismissTreeNode(path) {
-    if (this._mfUs1EffectiveMode() === 'unified') return this._dismissTreeNodeUnified(path);
-    if (this._mfUs1GuardLegacyWrite('移出队列（树）')) return false;
-    const f = this.app.vault.getAbstractFileByPath(path);
-    if (!f) return;
-    if (getFm(this.app, f)?.type === 'card') {
-      notifyUser('Card review state is managed by Spaced Repetition.');
-      return;
-    }
-    const ok = await confirmDialog(this.app, `Dismiss "${f.basename}"?`,
-      'Sets status: dismissed (kept in the tree, removed from the review queue).');
-    if (!ok) return;
-    await this.app.fileManager.processFrontMatter(f, (fm) => { fm.status = 'dismissed'; });
-    notifyUser('Dismissed');
-    this._refreshTreeViews();
   }
 
   async markPathsDone(paths, { confirm = true } = {}) {
@@ -5419,11 +4252,9 @@ class IncrementalReadingPlugin extends Plugin {
       });
       this.cardDueCache.delete(file.path);
       this.cardScheduleSignatures.delete(file.path);
-      if (this.pendingSpacedRepetitionReview?.path === file.path) this.pendingSpacedRepetitionReview = null;
       this.consumeSessionItem(file.path, { background: true });
     }
     this._invalidateIRCollection();
-    this._refreshTreeViews();
     notifyUser(`${pending.length} item${pending.length === 1 ? '' : 's'} marked done. Future reviews cleared.`);
     return pending.length;
   }
@@ -5456,7 +4287,6 @@ class IncrementalReadingPlugin extends Plugin {
       }
     }
     this._invalidateIRCollection();
-    this._refreshTreeViews();
     notifyUser(`${files.length} item${files.length === 1 ? '' : 's'} reset.`);
     return files.length;
   }
@@ -5516,48 +4346,6 @@ class IncrementalReadingPlugin extends Plugin {
     notifyUser(created
       ? `Exported ${created} inline card${created === 1 ? '' : 's'} to Spaced Repetition`
       : 'All inline cards are already exported');
-  }
-
-  async addCheckpoint(noteOverride) {
-    if (this._mfUs1EffectiveMode() === 'unified') return this._addCheckpointUnified(noteOverride);
-    const active = this.app.workspace.getActiveFile();
-    if (!active) { notifyUser('No active file'); return; }
-    const cache = this.app.metadataCache.getFileCache(active);
-    if (!isActiveIR(cache?.frontmatter) || cache.frontmatter.type === 'card') {
-      notifyUser('Checkpoints apply to sources and extracts only.'); return;
-    }
-
-    let note = noteOverride;
-    if (note == null) {
-      note = await new Promise(resolve => {
-        new TextPromptModal(this.app, 'Checkpoint note (prefix with Nd:: to override interval)', '', resolve).open();
-      });
-    }
-    if (note == null) return;
-
-    const editor = this.app.workspace.activeEditor?.editor;
-    const line = editor ? editor.getCursor().line : 0;
-
-    let interval = null;
-    let cleanNote = note;
-    const m = note.match(/^(\d+)d::\s*(.*)$/);
-    if (m) { interval = Number(m[1]); cleanNote = m[2]; }
-
-    await this.app.fileManager.processFrontMatter(active, (fm) => {
-      fm.checkpoints = fm.checkpoints || [];
-      fm.checkpoints.push({
-        date: todayDateString(this.settings),
-        line,
-        note: cleanNote,
-        ...(fm.type === 'source' && fm.read_point_seconds != null ? { read_point_seconds: fm.read_point_seconds } : {}),
-      });
-      if (interval != null) {
-        fm.interval = interval;
-        fm.next_review = futureDateString(interval, this.settings);
-      }
-    });
-
-    notifyUser(interval != null ? `Checkpoint saved, next in ${interval}d` : 'Checkpoint saved');
   }
 
   // ---- Done / Dismiss / Postpone / Schedule ------------------------------
@@ -6675,7 +5463,6 @@ ${body}
       fm.last_reviewed = null;
       fm.read_point = null;
       fm.total_pages = null;
-      fm.sioyek_path = null;
       fm.pdf_path = null;
       for (const k of ['ease', 'stability', 'difficulty', 'last_grade', 'last_retrievability']) {
         if (fm[k] !== undefined) delete fm[k];
@@ -6767,7 +5554,7 @@ ${body}
     if (!active || active.extension !== 'md') { notifyUser('Open a markdown source.'); return; }
     const fm = getFm(this.app, active);
     if (!fm || fm.type !== 'source') { notifyUser('Not an incremental reading source.'); return; }
-    if (fm.total_pages || fm.pdf_path || fm.pdf_vault_path || fm.sioyek_path) {
+    if (fm.total_pages || fm.pdf_path || fm.pdf_vault_path) {
       notifyUser('PDF 来源——请用 Obsidian 原生 PDF 阅读器打开。'); return;
     }
     const editor = getEditorForFile(this.app, active);
@@ -6817,7 +5604,7 @@ ${body}
     if (!active || active.extension !== 'md') { if (!silent) notifyUser('Not a markdown source.'); return; }
     const fm = getFm(this.app, active);
     if (!fm || fm.type !== 'source') { if (!silent) notifyUser('Not an incremental reading source.'); return; }
-    if (fm.total_pages || fm.pdf_path || fm.pdf_vault_path || fm.sioyek_path) {
+    if (fm.total_pages || fm.pdf_path || fm.pdf_vault_path) {
       if (!silent) notifyUser('PDF——请用 Obsidian 原生 PDF 阅读器打开。'); return;
     }
     const openEditor = getEditorForFile(this.app, active);
@@ -7069,7 +5856,7 @@ ${sectionBody}
     const priority = fm.priority ?? 50;
     const baseInterval = priorityToInterval(priority);
     const sourceType = fm.source_type ?? 'book';
-    const pdfPath = fm.pdf_path ?? fm.pdf_vault_path ?? fm.sioyek_path ?? null;
+    const pdfPath = fm.pdf_path ?? fm.pdf_vault_path ?? null;
     const dateAdded = fm.date_added ?? todayDateString(this.settings);
     const folder = this.sourcesFolder();
     await ensureFolder(this.app, folder);

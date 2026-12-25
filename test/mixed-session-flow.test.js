@@ -77,25 +77,9 @@ test('session start retains the first item even when it is already active', () =
   assert.deepEqual(candidates(['first.md', 'second.md'], 'first.md', false), ['second.md']);
 });
 
-test('card completion is automatic only after SR returns to its deck menu', () => {
-  const confirm = main.match(/async _confirmSpacedRepetitionReview\(file, pending\) \{([\s\S]*?)\n  \}\n\n  _closeSpacedRepetitionDeckMenuWhenReady/)?.[1] || '';
-  const close = main.match(/_closeSpacedRepetitionDeckMenuWhenReady\(generation\) \{([\s\S]*?)\n  \}\n\n  openUserGuide/)?.[1] || '';
-  assert.match(confirm, /pending\.reviewed = true/);
-  assert.doesNotMatch(confirm, /consumeSessionItem/);
-  assert.match(close, /\.sr-deck-container:not\(\.sr-is-hidden\)/);
-  assert.match(close, /if \(pending\?\.reviewed\) this\.consumeSessionItem\(pending\.path/);
-});
-
 test('random due cards retain the same automatic handoff internally', () => {
   const method = main.match(/async randomDue\(\) \{([\s\S]*?)\n  \}\n\n  async gradeCurrent/)?.[1] || '';
   assert.match(method, /await this\.openLearningItem\(pick\)/);
-});
-
-test('completed single-note card review closes the Spaced Repetition deck menu', () => {
-  assert.match(main, /SPACED_REPETITION_TAB_VIEW = 'spaced-repetition-tab-view'/);
-  assert.match(main, /getLeavesOfType\(SPACED_REPETITION_TAB_VIEW\)/);
-  assert.match(main, /leaf\.detach\(\)/);
-  assert.match(main, /modal-close-button/);
 });
 
 test('the Toolkit registers three core commands and nine commands total', () => {

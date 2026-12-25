@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const selectors = require('../src/data/selectors.js');
 const text = require('../src/data/text.js');
-const treeCore = require('../tree-core.js');
+const hierarchy = require('../src/data/hierarchy.js');
 const { buildDemoModel, buildEmptyModel } = require('../src/data/demo.js');
 
 const settings = { misc: { date_format: 'DD-MM-YYYY' } };
@@ -78,7 +78,7 @@ test('buildTree aggregates due counts and caps visible children', () => {
     { path: 'e1', basename: '摘录一', fm: { type: 'extract', parent: '[[来源一]]', next_review: '20-11-2026', priority: 10 } },
     { path: 's2', basename: '来源二', fm: { type: 'source', parent: '[[阅读主题]]', next_review: '25-11-2026', priority: 20 } },
   ];
-  const index = treeCore.buildTreeIndex(pages);
+  const index = hierarchy.buildTreeIndex(pages);
   const tree = selectors.buildTree(index, today, settings, 8);
   assert.equal(tree.length, 1);
   assert.equal(tree[0].basename, '阅读主题');

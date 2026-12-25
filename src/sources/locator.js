@@ -87,8 +87,8 @@ function locatorFromFrontmatter(fm) {
   if (!fm || typeof fm !== 'object') return normalizeLocator({ kind: 'md' });
   const sourceType = String(fm.source_type || '').trim().toLowerCase();
 
-  if (fm.pdf_vault_path || fm.pdf_path || fm.sioyek_path || sourceType === 'pdf') {
-    const path = cleanVaultPath(fm.pdf_vault_path || fm.pdf_path || fm.sioyek_path);
+  if (fm.pdf_vault_path || fm.pdf_path || sourceType === 'pdf') {
+    const path = cleanVaultPath(fm.pdf_vault_path || fm.pdf_path);
     const page = positiveInt(fm.read_point) || positiveInt(fm.page) || positiveInt(fm.page_start) || 1;
     return normalizeLocator({
       kind: 'pdf',

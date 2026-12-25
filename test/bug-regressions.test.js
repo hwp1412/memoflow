@@ -33,11 +33,6 @@ test('Spaced Repetition completion detects scheduling changes rather than arbitr
   );
 });
 
-test('tree completion filtering does not force branches open', () => {
-  assert.match(main, /this\._match = \{ keep, hiddenCompleted, forceExpand: !!f \|\| this\.typeFilter !== 'all' \}/);
-  assert.match(main, /const expanded = !!this\._match\?\.forceExpand \|\| this\.plugin\.isExpanded\(key\)/);
-});
-
 test('invalid clock components are rejected', () => {
   const factory = new Function(`${functionSource('parseTimeInput')}; return parseTimeInput;`);
   const parse = factory();
@@ -92,10 +87,8 @@ test('stats command opens the visual analytics dashboard', () => {
   assert.match(dashboardView, /section === 'analytics'/);
 });
 
-test('note navigation defers timeline work and skips forced view visibility checks', () => {
-  const queueOpen = main.slice(main.indexOf('class IRQueueView'), main.indexOf('class KnowledgeTreeView'));
-  assert.match(queueOpen, /workspace\.on\('file-open',[\s\S]*?this\._scheduleTimelineRefresh\(file\)/);
-  assert.match(queueOpen, /_scheduleTimelineRefresh\(file\)[\s\S]*?\}, 120\)/);
+test('note navigation skips forced view visibility checks', () => {
+  const queueOpen = main.slice(main.indexOf('class IRQueueView'), main.indexOf('class IncrementalReadingPlugin'));
   assert.doesNotMatch(queueOpen, /active-leaf-change',[\s\S]{0,300}?isViewVisible\(this\)/);
   assert.doesNotMatch(queueOpen, /active-leaf-change', \(\) => this\._render\(\)/);
 });
@@ -110,11 +103,11 @@ test('queue rows and card due checks are cached with precise invalidation', () =
 
 test('hidden collection views defer metadata renders', () => {
   assert.match(main, /function isViewVisible\(view\)/);
-  assert.match(main, /if \(!isViewVisible\(this\)\) \{ this\.needsRender = true; return; \}/);
+  assert.match(main, /if \(!isViewVisible\(this\)\) \{[\s\S]{0,80}this\.needsRowsRender = true;[\s\S]{0,40}return;[\s\S]{0,20}\}/);
 });
 
 test('vault structure and card-body listeners are scoped and defer expensive card renders', () => {
-  const queue = main.slice(main.indexOf('class IRQueueView'), main.indexOf('class KnowledgeTreeView'));
+  const queue = main.slice(main.indexOf('class IRQueueView'), main.indexOf('class IncrementalReadingPlugin'));
   const dashboardView = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'dashboard-view.js'), 'utf8');
   assert.match(queue, /isPathInIRCollection\(this\.plugin\.settings, file\?\.path\)/);
   assert.match(queue, /this\.needsRowsRender = true/);

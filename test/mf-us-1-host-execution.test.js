@@ -136,7 +136,8 @@ test('unified COMPLETE / DISMISS use events and never touch learning history', a
     assert.equal(Number(after.mf_revision), 1);
   }
   const dismissed = addTopic(app, 'Extracts/C3.md', uuid(8), { type: 'extract', source: '[[C1]]' });
-  assert.equal(await plugin.dismissTreeNode(dismissed.path), true);
+  app.activeFile = dismissed;
+  await plugin.dismiss();
   assert.equal(fmOf(app, dismissed).status, 'dismissed');
 });
 
@@ -155,7 +156,8 @@ test('a card never enters mercy / complete / boost', async () => {
   const before = app.vault.readContent(card);
   await plugin.markPathsDone([card.path], { confirm: false });
   assert.equal(app.vault.readContent(card), before);
-  assert.equal(await plugin.dismissTreeNode(card.path), false);
+  app.activeFile = card;
+  await plugin.dismiss();
   assert.equal(app.vault.readContent(card), before);
 });
 
