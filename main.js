@@ -1914,11 +1914,6 @@ class IncrementalReadingPlugin extends Plugin {
     // Keep the two highest-frequency capture actions directly hotkeyable.
     cmd('extract-selection',  'Extract selection',               () => this.extractSelection());
     cmd('flashcard-clipboard','Flashcard from clipboard',        () => this.flashcardClipboard());
-    // Less frequent functionality is grouped to keep the command palette small.
-    cmd('capture-more',       'Capture or create…',               () => this.captureOrCreate());
-    cmd('current-actions',    'Current element actions…',         () => this.currentElementActions());
-    cmd('open-toolkit-view',  'Open Toolkit view…',               () => this.openToolkitView());
-    cmd('advanced-tools',     'Advanced tools…',                  () => this.advancedTools());
     // E2E-only commands: compiled in ONLY for test builds (build flag
     // `--e2e` defines __MF_E2E_TEST_BUILD__ = true). The production build has
     // this constant false, so the commands do not exist there.

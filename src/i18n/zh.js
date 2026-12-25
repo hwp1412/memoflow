@@ -8,10 +8,6 @@ const COMMAND_NAMES = {
   'end-session': '评阅当前阅读项',
   'extract-selection': '从选中内容摘录',
   'flashcard-clipboard': '从剪贴板制卡',
-  'capture-more': '采集或新建…',
-  'current-actions': '当前阅读项操作…',
-  'open-toolkit-view': '打开 MemoFlow 视图…',
-  'advanced-tools': '高级工具…',
 };
 
 const MENU_LABELS = {

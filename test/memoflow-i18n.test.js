@@ -10,10 +10,6 @@ const BASE_COMMANDS = [
   'end-session',
   'extract-selection',
   'flashcard-clipboard',
-  'capture-more',
-  'current-actions',
-  'open-toolkit-view',
-  'advanced-tools',
 ];
 
 const hasChinese = value => /[\u4e00-\u9fff]/.test(String(value || ''));
