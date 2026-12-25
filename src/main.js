@@ -28,6 +28,7 @@ const { createCardSchedulerRegistry } = require('./cards/index.js');
 const { MigrationWizardModal } = require('./views/migration-wizard-modal.js');
 const { ConfirmActionModal } = require('./views/confirm-modal.js');
 const priorityCore = require('./data/priority.js');
+const quickAdmit = require('./data/quick-admit.js');
 const cardCore = require('./data/card.js');
 const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
@@ -128,9 +129,23 @@ class MemoFlowPlugin extends BasePlugin {
       name: '撤销上次过载处理（Mercy）',
       callback: () => this.undoLastMercy(),
     });
+    this.addCommand({
+      id: 'memoflow-quick-admit',
+      name: '加入 MemoFlow 学习队列',
+      callback: () => this.quickAdmitFile(),
+    });
 
     this._applyChineseCommandNames();
 
+    this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+      if (!file || (file.extension !== 'md' && file.extension !== 'pdf')) return;
+      if (typeof menu?.addItem !== 'function') return;
+      menu.addItem(item => {
+        item.setTitle('加入 MemoFlow 学习队列')
+          .setIcon('plus')
+          .onClick(() => { void this.quickAdmitFile(file); });
+      });
+    }));
     this.registerEvent(this.app.workspace.on('file-open', () => this._syncReadingSurface()));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this._syncReadingSurface()));
     this.registerEvent(this.app.workspace.on('layout-change', () => this._syncReadingSurface()));
@@ -606,6 +621,147 @@ class MemoFlowPlugin extends BasePlugin {
       console.error('[MemoFlow] could not open native PDF', error);
       new Notice(`打开 PDF 失败：${error.message || '未知错误'}。请检查 pdf_path：${pdf.path} 是否仍在 Vault 内。`, 7000);
     }
+  }
+
+  // ---- Step 3.2: one-second "加入 MemoFlow 学习队列" -----------------------
+
+  async quickAdmitFile(file = null) {
+    const target = file || this.app.workspace.getActiveFile();
+    if (!target) { new Notice('请先打开或选择一个 Markdown 笔记或 PDF。'); return null; }
+    if (target.extension === 'pdf') return this._quickAdmitPdf(target);
+    if (target.extension === 'md') return this._quickAdmitMarkdown(target);
+    new Notice('仅支持 Markdown 笔记和 PDF 文件。');
+    return null;
+  }
+
+  async _getPdfPageCountForAdmission(pdfFile) {
+    const currentCount = () => {
+      const leaves = this.app.workspace.getLeavesOfType?.('pdf') || [];
+      const view = leaves.map(leaf => leaf.view).find(v => v?.file?.path === pdfFile.path);
+      const num = Number(pdfPage.getPdfDocument(view)?.numPages);
+      return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
+    };
+    const existing = currentCount();
+    if (existing) return existing;
+    try {
+      if (typeof this.app.workspace.getLeaf !== 'function') return 0;
+      const leaf = this.app.workspace.getLeaf('tab');
+      if (!leaf || typeof leaf.openFile !== 'function') return 0;
+      await leaf.openFile(pdfFile);
+      // The native PDF view loads its document asynchronously. Poll briefly so
+      // the one-second admission can still record the real total page count.
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const count = currentCount();
+        if (count) return count;
+      }
+    } catch (error) {
+      console.warn('[MemoFlow] could not read PDF page count for admission', error);
+    }
+    return 0;
+  }
+
+  async _quickAdmitPdf(pdfFile) {
+    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const existing = rows.find(row => quickAdmit.isPdfSourceForFile(row?.fm, pdfFile.path));
+    if (existing) {
+      new Notice(`该 PDF 已有来源笔记：${existing.tfile.basename}`, 5000);
+      return existing.tfile;
+    }
+    const totalPages = await this._getPdfPageCountForAdmission(pdfFile);
+    const todayIso = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(new Date(), 'YYYY-MM-DD');
+    const dateFormat = typeof this._mfUs1CreationDateFormatter === 'function'
+      ? this._mfUs1CreationDateFormatter()
+      : iso => iso;
+    const { planTopicCreation, composeCreationContent } = require('./integration/topic-creation-host.js');
+    const requestId = `quick-admit:pdf:${pdfFile.path}`;
+    const plan = planTopicCreation({ requestId, kind: 'source', priority: quickAdmit.DEFAULT_ADMIT_PRIORITY, today: todayIso });
+    const topic = { ...plan.topic, mf_root_id: plan.topic.mf_id };
+    const draft = quickAdmit.buildPdfSourceDraft({
+      title: pdfFile.basename,
+      pdfPath: pdfFile.path,
+      totalPages,
+      dateAdded: this._todayKey(),
+    });
+    const content = composeCreationContent({
+      content: draft,
+      topic,
+      nextReview: dateFormat(topic.mf_ideal_due),
+    });
+    const folder = this.sourcesFolder();
+    await this._ensureVaultFolder(folder);
+    const baseName = quickAdmit.safeSourceFilename(pdfFile.basename);
+    let name = baseName;
+    let path = `${folder}/${name}.md`;
+    let suffix = 2;
+    while (this._fileByPath(path)) {
+      name = `${baseName} ${suffix++}`;
+      path = `${folder}/${name}.md`;
+    }
+    let created = null;
+    const mfCreation = typeof this._mfUs1CreateTopicFromHost === 'function'
+      ? await this._mfUs1CreateTopicFromHost({ requestId, kind: 'source', priority: quickAdmit.DEFAULT_ADMIT_PRIORITY, path, content })
+      : { handled: false };
+    if (mfCreation.handled) {
+      const status = mfCreation.outcome && mfCreation.outcome.status;
+      if (status !== 'applied' && status !== 'duplicate') {
+        console.error('[MemoFlow] quick admission creation failed', mfCreation.outcome);
+        new Notice(`加入学习队列失败：${(mfCreation.outcome && mfCreation.outcome.reason) || status || '未知错误'}。详情见控制台。`, 9000);
+        return null;
+      }
+      created = this._fileByPath(path);
+      if (!created) {
+        new Notice(`加入学习队列结果未确认：${path}。请检查 Vault。`, 9000);
+        return null;
+      }
+    } else {
+      try {
+        created = await this.app.vault.create(path, content);
+      } catch (error) {
+        console.error('[MemoFlow] quick admission could not create source shell', error);
+        new Notice(`加入学习队列失败：${error.message || '未知错误'}。`, 7000);
+        return null;
+      }
+    }
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    new Notice(`已加入学习队列：${created?.basename || pdfFile.basename}${totalPages ? ` · ${totalPages} 页` : ''}`);
+    return created;
+  }
+
+  async _quickAdmitMarkdown(file) {
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter || null;
+    if (fm && (fm.type === 'source' || fm.type === 'extract' || fm.type === 'card')) {
+      new Notice(`该笔记已是 MemoFlow 条目（${fm.type}），无需重复纳管。`);
+      return null;
+    }
+    const todayIso = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(new Date(), 'YYYY-MM-DD');
+    const dateFormat = typeof this._mfUs1CreationDateFormatter === 'function'
+      ? this._mfUs1CreationDateFormatter()
+      : iso => iso;
+    const { planTopicCreation } = require('./integration/topic-creation-host.js');
+    const plan = planTopicCreation({
+      requestId: `quick-admit:md:${file.path}`,
+      kind: 'source',
+      priority: quickAdmit.DEFAULT_ADMIT_PRIORITY,
+      today: todayIso,
+    });
+    const topic = { ...plan.topic, mf_root_id: plan.topic.mf_id };
+    const patch = quickAdmit.buildMarkdownAdmissionPatch(topic, {
+      nextReview: dateFormat(topic.mf_ideal_due),
+      dateAdded: fm?.date_added || this._todayKey(),
+      sourceType: fm?.source_type || 'article',
+    });
+    patch.tags = quickAdmit.admissionTags(fm?.tags);
+    await this.app.fileManager.processFrontMatter(file, writer => {
+      for (const [key, value] of Object.entries(patch)) writer[key] = value;
+    });
+    if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
+    new Notice(`已加入学习队列：${file.basename}`);
+    return file;
   }
 
   // A restored sidebar leaf can outlive a plugin reload and be materialised as
