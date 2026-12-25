@@ -1,8 +1,8 @@
 # MemoFlow
 
-MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidian 里运行的插件。它 fork 自 [Incremental Reading Toolkit 1.1.8](https://github.com/kja140/incremental-reading)（MIT），在其摘录、知识树、队列与 Spaced Repetition 集成之上，用 **MF-US-1 统一调度** 重建了阅读与调度体验，并提供纸墨风的「今日学习」总览台。
+MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidian 里运行的插件。它 fork 自 [Incremental Reading Toolkit 1.1.8](https://github.com/kja140/incremental-reading)（MIT），在其摘录、知识树与队列之上，用 **MF-US-1 统一阅读调度** 与 **内置 FSRS-5.1 闪卡引擎**（通过统一 `CardScheduler` 同时兼容可选 Spaced Repetition 模式）重建了阅读、制卡、复习与数据分析体验，并提供纸墨风的「今日学习」总览台。
 
-> 当前版本 **1.0.3**。作者：**三斤的多多 / DeepSeek**。桌面端已验证；移动端/窄屏仍在验收中（见下方「平台」与「已知限制」）。
+> 当前版本 **1.0.3**。作者：**三斤的多多 / DeepSeek**。自动化构建、静态门禁与 1,500+ 单元/集成测试已通过；本次集成后的桌面端与移动端实机验收正在隔离测试库清单中推进（见 [docs/ARCH-INTEGRATION-ACCEPTANCE.md](docs/ARCH-INTEGRATION-ACCEPTANCE.md) 与下方「平台」）。
 
 ## 安装
 
@@ -14,10 +14,10 @@ MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidi
 
 ## 升级与旧 Vault
 
-- **全新 Vault：** 默认使用 MF-US-1，启动即自动运行，无需激活或授权。
+- **全新 Vault：** 默认使用 MF-US-1 统一阅读调度与内置 FSRS-5.1 闪卡引擎，零第三方插件依赖，启动即自动运行。
 - **已有 Legacy/Shadow 偏好的 Vault：** 旧偏好会在加载时转换并保存为 MF-US-1；不会恢复旧算法。
-- **旧格式 MemoFlow/Toolkit 数据：** 1.0 暂不支持无缝迁移。检测到旧格式 Topic 时会明确提示并阻止受影响的 Unified 写入，**不会静默转换或自动排序旧库**。升级前请备份 Vault；需要迁移支持请关注后续版本。
-- Card/SR 数据不受影响，继续由 Spaced Repetition 插件独立管理。
+- **旧格式 MemoFlow/Toolkit 数据与受控迁移：** 检测到旧格式 Topic 或旧路径卡片时，**绝不会静默转换或自动重排旧库**；提供「旧库迁移向导（预览 / 备份 / 回滚）」与原子 `vault.process()` 写入，支持为笔记/卡片补齐稳定 `mf_id` 与子卡锚点 `<!--mf-cid:...-->`、保留标准缩进 YAML 列表，并在失败或冲突时保护回滚。升级或迁移前请务必先备份 Vault。
+- **既有 SR 闪卡数据：** 可默认在内置 FSRS-5.1 模式下显式执行「导入已有 SR 卡片进度到内置 FSRS」（只读解析 `<!--SR:...-->`，不修改原笔记），也可在设置中随时切回 **Spaced Repetition 兼容模式**。
 
 > 上游 Incremental Reading Toolkit 1.1.8（MIT）的代码与版权署名保留。
 
@@ -33,14 +33,19 @@ MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidi
 - **阅读中的操作条**：完成并下一项、跳过（保留在队列）、延后 1/3/7 天、移出队列；标题栏也有「MemoFlow 阅读操作」入口。
 - **时间戳摘录**：从选中内容或剪贴板生成 `YYYY-MM-DD HH-mm-ss` 命名的摘录，底部自动带 `[[PDF#page=N]]` 来源链接。
 - **完整中文界面**：设置页、命令、顶层菜单、阅读/评分提示、确认框、选择项、使用指南与正常流程 Notice 已中文化；A-Factor、FSRS、Spaced Repetition 等技术词保留。
-- **开始学习 / 卡片复习**：「开始今日学习」按 session 打开实际内容；「卡片复习」只复习问答/Cloze 卡片。
-- **卡片闭环**：从当前摘录制作基础问答或 Cloze 卡片 → Spaced Repetition 复习 → 回到阅读条「下一项」。
+- **稳定实体与卡片身份**：Source / Extract / Card 统一采用小写 UUIDv4 `mf_id`（及 `mf_parent_id` / `mf_root_id`），卡片子卡采用轻量锚点 `<!--mf-cid:...-->` 与稳定键 `${noteMfId}::${subCardId}`；由双向 `EntityIdentityIndex` 跟踪重命名/移动，保留全部 FSRS 复习进度，删除时仅标记孤儿而非静默销毁。
+- **统一 `CardScheduler` 与内置 FSRS-5.1（零 SR 依赖）**：默认启用内置 FSRS-5.1 闪卡引擎（含 `w[17]`/`w[18]` 同日短间隔公式、学习/重学步骤、遗忘重置、Leech 顽固错题回溯父摘录、全量无 500 卡截断扫描），同时支持在设置中切回 Spaced Repetition 1.15.4 兼容模式。
+- **复习事件日志、单步撤销与统计分析**：卡片评分/遗忘/撤销事件按月分片写入 `.obsidian/plugins/memoflow/review-events/YYYY-MM.jsonl`（绝不膨胀 `data.json`）；复习页支持「撤销上次评分」安全回滚状态与事件；总览台提供 True Retention / Accuracy、90/365 天热力图、7 日双日期负荷预测（区分理想到期与行政延期）、调度可解释性与脱敏 JSON/CSV 导出。
+- **Obsidian Properties、Bases 与 `SourceOpener`**：卡片评分/遗忘/撤销后异步单向投影 6 个 Card 聚合字段（`mf_card_count`、`mf_card_due`、`mf_card_lapses`、`mf_is_leech`、`mf_card_reps`、`mf_scheduler`）；提供 5 份 `.base` 模板与特性检测版 `BasesView`（无 Bases 零报错静默降级）及外部非法编辑保护；统一 `SourceOpener` 优先按 `mf_id` 定位并严格分离「原生 PDF/EPUB 阅读器」与「Markdown 来源壳笔记」。
+- **SuperMemo 高级工作流**：支持可配置 `Topic / 卡片` 混排比例（`1:1`、`1:3`、`2:1`、`topics-first`、`cards-first`）、`Schedule extract`、`Schedule cloze`、`Task extract`、可逆 `Ignore`、语义多色高亮预设、`Incremental writing`（大纲 + 草稿节迭代导出）及受控 `Auto-policy`（严格遵守 MF-US-1 A7/R4，Unified 模式仅预览不静默执行）。
+- **开始学习 / 卡片复习**：「开始今日学习」按 session 打开实际内容；「卡片复习」集中复习全部到期问答/Cloze 卡片（内置 FSRS 直接渲染并支持撤销；SR 兼容模式复用 SR 会话）。
+- **卡片闭环**：从当前摘录制作基础问答、双向或 C1/C2/C3 Cloze 卡片 → 内置 FSRS-5.1（或可选 SR）复习 → 自动记录日志与更新 Properties → 回到阅读条「下一项」。
 - **C1/C2/C3 挖空**：制卡弹窗支持 `{{c1::答案}}`、`{{c2::答案::提示}}` 或 `==关键词==`，C1/C2/C3 会生成不同挖空卡；基础问答是独立卡片。
-- **双向/图片/遮挡卡**：制卡弹窗支持双向问答；图片卡、图片遮挡沿用上游编辑器入口；卡片仍进入同一个 SR deck。
+- **双向/图片/遮挡卡**：制卡弹窗支持双向问答；图片卡、图片遮挡沿用上游编辑器入口；无法识别的卡片语法会输出结构化解析诊断而非静默当正文。
 - **优先级与阅读点**：阅读条显示 `P11` 和 `p.5 / 265`；点优先级可设置 / 快速提升，点页码打开 PDF 阅读点。
-- **过载处理**：总览页「过载处理」用 Mercy 把逾期主题摊平到未来 3 / 7 / 14 / 30 天；设置里可开启自动 Mercy（逾期超过阈值时，开始学习前自动按 7 天摊平）。
+- **过载处理**：总览页「过载处理」用 Mercy / 受控 Auto-policy 预览并把逾期主题仅经 `mf_not_before` 摊平到未来 3 / 7 / 14 / 30 天（不污染真实间隔与 A-Factor，支持撤销）。
 - **队列内优先级**：总览队列每行的 `P8` 可直接点开修改，保存后行内数字立即更新。
-- **子集复习**：队列按类型/逾期/搜索筛选后，点「复习筛选（N）」只把当前筛选结果组成 session。
+- **子集复习**：队列按类型/逾期/搜索/Concept 筛选后，点「复习筛选（N）」只把当前筛选结果组成 session。
 
 ![阅读操作条](preview/screenshots/reading-bar.png)
 
@@ -64,33 +69,30 @@ MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidi
 - 「延后」提供 +1 / +3 / +7 天，并自动进入下一项；
 - 「移出队列」标记 dismissed 并前进；
 - 阅读视图/实时预览都可用；标题栏的列表图标也打开同一组操作（含「仅标记完成」「打开 MemoFlow 总览」）。
-- 卡片笔记会显示「下一项 / 复习此卡」；卡片评分仍由 Spaced Repetition 负责。
+- 卡片笔记会显示「下一项 / 复习此卡」；卡片评分由当前所选 `CardScheduler` 负责（默认内置 FSRS-5.1，或可选 Spaced Repetition 兼容模式）。
 
 ## 开始学习 / 卡片复习
 
 两个入口，共用同一套纸墨设计：
 
-- **开始今日学习**（或命令「开始学习」）：按今日 session 逐项打开**实际内容**。
-  - PDF 来源：用 **Obsidian 原生 PDF 阅读器**打开 `pdf_vault_path#page=read_point`；PDF 顶部有横向 MemoFlow 功能栏（阅读阶段：剪贴摘录 / 完成阅读 / 下一项 / 更多；制卡灰显）；
+- **开始今日学习**（或命令「开始学习」）：按今日 session（遵循可配置的 `Topic / 卡片` 混排比例）逐项打开**实际内容**。
+  - PDF 来源：经 `SourceOpener`（`preferNoteShell: false`）用 **Obsidian 原生 PDF 阅读器**打开 `pdf_vault_path#page=read_point`；PDF 顶部有横向 MemoFlow 功能栏（阅读阶段：剪贴摘录 / 完成阅读 / 下一项 / 更多；制卡灰显）；如需查看来源笔记本身，可执行命令「打开当前来源的 Markdown 笔记壳」（`preferNoteShell: true`）；
   - Markdown 来源/摘录：打开笔记，顶部保留完整阅读条（制卡 / 完成并下一项 / 跳过 / 延后 / 移出）；
   - 问答卡片：打开卡片笔记；顶部只保留卡片动作，制卡/完成等主题按钮置灰；
-- **卡片复习**（或命令「卡片复习」）：只取今天到期的问答 / Cloze 卡片，用统一卡片页复习。
+- **卡片复习**（或命令「卡片复习」）：全量扫描今天到期的问答 / Cloze 卡片（无 500 卡截断），用统一卡片页复习。
 
-卡片评分仍由 Spaced Repetition 负责；卡片复习页会在后台建立 SR 会话、隐藏其弹窗、调用 SR 的评分入口。一个卡片笔记里如果有 C1/C2/C3 多张卡，会按顺序逐张复习，再进入下一项。
+- **默认内置 FSRS-5.1 模式**：卡片复习页直接完成出题、评分（重来/较难/记得/简单，含间隔预览）、单步「撤销上次评分」与 Leech 回溯父摘录，无需安装任何外部插件。
+- **可选 Spaced Repetition 兼容模式**：在后台建立 SR 会话、隐藏其弹窗、调用 SR `1.15.4` 评分入口。一个卡片笔记里如果有 C1/C2/C3 多张卡，会按顺序逐张复习，再进入下一项。
 
-> 这个桥接固定验证 SR `1.15.4`。未来 SR 大版本若改内部 `contentManager` 接口，需要更新桥接或退回 SR 弹窗。
+## 闪卡引擎与卡片闭环（默认内置 FSRS-5.1 / 可选 SR 兼容）
 
-## 卡片闭环（需要 Spaced Repetition）
+MemoFlow 默认内置独立的 **FSRS-5.1** 闪卡引擎，并同时保留 [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition)（SR `1.15.4`）兼容模式：
 
-卡片调度交给 [Spaced Repetition](https://github.com/st3v3nmw/obsidian-spaced-repetition)，MemoFlow 不重写 FSRS。
-
-- 在来源/摘录的阅读条点「制卡」，或命令面板搜索「从当前摘录制卡」；
-- 支持基础问答与 `==关键词==` Cloze；
-- 卡片自动带 `source` 链接和 `flashcards/incremental-reading` tag，进入 SR 的 deck；
-- 卡片阅读条显示「复习此卡 / 下一项」；总览页显示「卡片待复习」，并提供「卡片复习」入口；
-- 未安装 SR 时仍可制卡，但复习按钮会提示先安装；总览统计显示 `—`。
-
-安装、tag 配置与回滚见 [docs/SR-SETUP.md](docs/SR-SETUP.md)。
+- 在来源/摘录的阅读条点「制卡」，或命令面板搜索「从当前摘录制卡」/「原地一键挖空制卡」；
+- 支持单行/多行问答、双向问答与 `==关键词==` / `{{c1::...}}` 多挖空 Cloze；
+- 新建卡片自动写入 `mf_id`、`mf_parent_id`、`mf_root_id`、子卡锚点 `<!--mf-cid:...-->`、`source` 链接与 `flashcards/incremental-reading` tag；
+- 卡片阅读条显示「复习此卡 / 下一项」；总览页精确显示全量「卡片待复习」与留存率/热力图统计，并提供「卡片复习」入口；
+- **不安装 SR 也可完整使用全部制卡、混合队列、FSRS 复习、撤销与统计能力**；如需迁移旧 SR 进度或切回 SR 兼容模式，见 [docs/SR-SETUP.md](docs/SR-SETUP.md) 与 [docs/FSRS-NOTES.md](docs/FSRS-NOTES.md)。
 
 ## 中文界面
 
@@ -215,9 +217,13 @@ python3 -m http.server 8080
 
 - 本项目 fork 自 [Incremental Reading Toolkit 1.1.8](https://github.com/kja140/incremental-reading)（MIT，commit `9875675ef419c280ed2bc894d0d6259bcc617c78`），[LICENSE](LICENSE) 完整保留 MIT 协议与上游版权声明。
 - 本项目受 [SuperMemo 增量阅读](https://help.supermemo.org/wiki/Incremental_reading) 与 [Incremental Writing](https://github.com/bjsi/incremental-writing) 启发，属于面向 Obsidian 的独立实现，与 SuperMemo 官方无隶属关系。工作流对照见 [docs/SUPERMEMO-ALIGNMENT.md](docs/SUPERMEMO-ALIGNMENT.md)，MF-US-1 调度算法规范见 [docs/MF-US-1-SPEC.md](docs/MF-US-1-SPEC.md)。
-- 更多用户手册与发布说明：
+- 更多用户手册与架构文档：
   - [使用指南](docs/USER-GUIDE.md)
-  - [Spaced Repetition 配置说明](docs/SR-SETUP.md)
+  - [闪卡引擎与 Spaced Repetition 兼容说明](docs/SR-SETUP.md)
+  - [内置 FSRS-5.1 算法说明与差异记录](docs/FSRS-NOTES.md)
+  - [Obsidian Properties 与 Bases 互操作说明](docs/PROPERTIES-AND-BASES.md)
+  - [SuperMemo 工作流对齐](docs/SUPERMEMO-ALIGNMENT.md)与[差距核查表](docs/SUPERMEMO-GAP-AUDIT.md)
+  - [隔离测试库实机验收清单](docs/ARCH-INTEGRATION-ACCEPTANCE.md)
   - [移动端/多端验收清单](docs/MOBILE-CHECKLIST.md)
   - [更新日志](CHANGELOG.md)
   - [发布清单](RELEASING.md)

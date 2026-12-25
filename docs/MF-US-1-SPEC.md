@@ -42,7 +42,7 @@
 - 自动判定用户是否理解知识。
 - 根据未经验证的数据训练预测模型。
 
-记忆卡片继续交由 Spaced Repetition（SR）调度。
+记忆卡片默认由独立的内置 FSRS-5.1 闪卡引擎（或用户可选的 Spaced Repetition 兼容模式）通过统一 `CardScheduler` 接口调度，仍与 MF-US-1 Topic 调度严格隔离。
 
 ### A1.3 术语
 
