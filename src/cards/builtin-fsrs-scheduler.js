@@ -488,6 +488,69 @@ class BuiltInFsrsScheduler {
     }
   }
 
+  getDuplicateConflict({ noteId = null, filePath = null, file = null, fm = null, cardId = null } = {}) {
+    const idx = this.plugin?.identityIndex || null;
+    if (!idx) return null;
+
+    const parsedCard = cardId ? parseStableCardUid(cardId) : null;
+    const rawPath = file?.path || filePath || parsedCard?.filePath || '';
+    const resolvedPath = rawPath ? normalizeVaultPath(rawPath) : null;
+    const resolvedFm = fm
+      || (file ? this.plugin?.app?.metadataCache?.getFileCache?.(file)?.frontmatter : null)
+      || null;
+    const resolvedNoteId = extractNoteMfId(resolvedFm)
+      || (noteId ? String(noteId).trim().toLowerCase() : null)
+      || parsedCard?.noteId
+      || null;
+
+    if (resolvedNoteId && resolvedPath && typeof idx.getPath === 'function') {
+      const existingPath = idx.getPath(resolvedNoteId);
+      const isAlreadyDup = typeof idx.isDuplicateId === 'function'
+        ? idx.isDuplicateId(resolvedNoteId)
+        : Boolean(idx.duplicates?.has?.(resolvedNoteId));
+      if (existingPath && normalizeVaultPath(existingPath) !== resolvedPath && !isAlreadyDup && typeof idx.register === 'function') {
+        idx.register({
+          id: resolvedNoteId,
+          path: resolvedPath,
+          type: resolvedFm?.type || 'card',
+        });
+      }
+    }
+
+    const dupSet = resolvedNoteId && idx.duplicates && typeof idx.duplicates.get === 'function'
+      ? idx.duplicates.get(resolvedNoteId)
+      : null;
+    if (dupSet && dupSet.size > 1) {
+      const paths = Array.from(dupSet).sort();
+      return {
+        blocked: true,
+        code: 'E_DUPLICATE_MF_ID',
+        noteId: resolvedNoteId,
+        paths,
+        currentPath: resolvedPath || null,
+        reason: `检测到重复 mf_id（${resolvedNoteId}），冲突文件：${paths.join(' / ')}`,
+        message: `检测到重复 mf_id（${resolvedNoteId}），已阻断 FSRS 写入以防止互相覆盖进度。冲突文件：${paths.join('、')}`,
+      };
+    }
+
+    if (!resolvedNoteId && resolvedPath && typeof idx.getDuplicateForPath === 'function') {
+      const hit = idx.getDuplicateForPath(resolvedPath);
+      if (hit) {
+        return {
+          blocked: true,
+          code: 'E_DUPLICATE_MF_ID',
+          noteId: hit.id,
+          paths: hit.paths,
+          currentPath: resolvedPath,
+          reason: `检测到重复 mf_id（${hit.id}），冲突文件：${hit.paths.join(' / ')}`,
+          message: `检测到重复 mf_id（${hit.id}），已阻断 FSRS 写入以防止互相覆盖进度。冲突文件：${hit.paths.join('、')}`,
+        };
+      }
+    }
+
+    return null;
+  }
+
   async review(cardId, rating, options = {}) {
     if (!cardId) throw new TypeError('cardId is required');
     const normalizedRating = fsrs.engine.normalizeRating(rating);
@@ -495,6 +558,16 @@ class BuiltInFsrsScheduler {
     const dateIso = normalizeDateIso(options.dateIso || options.todayIso || options.today);
     const cfg = this._getFsrsConfig(options);
     const lookup = this._resolveStoreLookup(cardId, options);
+    const conflict = this.getDuplicateConflict({
+      noteId: lookup.noteId,
+      filePath: lookup.filePath,
+      file: options.file,
+      fm: options.fm,
+      cardId,
+    });
+    if (conflict) {
+      return { ok: false, ...conflict };
+    }
     const prevState = lookup.state || fsrs.engine.createNewCardState();
 
     const result = fsrs.engine.scheduleCard(prevState, normalizedRating, dateIso, cfg);
@@ -594,6 +667,14 @@ class BuiltInFsrsScheduler {
       return { ok: false, code: 'E_ALREADY_UNDONE', reason: `事件 ${id} 已被撤销。`, undoneByEventId: record.undoneByEventId };
     }
 
+    const conflict = this.getDuplicateConflict({
+      cardId: record.cardId,
+      filePath: record.filePath,
+    });
+    if (conflict) {
+      return { ok: false, ...conflict };
+    }
+
     const store = this._ensureStore();
     const current = store[record.cardId] || null;
     if (!options.force && !statesMatch(current, record.nextState)) {
@@ -643,6 +724,16 @@ class BuiltInFsrsScheduler {
     if (!cardId) throw new TypeError('cardId is required');
     const dateIso = normalizeDateIso(options.dateIso || options.todayIso || options.today);
     const lookup = this._resolveStoreLookup(cardId, options);
+    const conflict = this.getDuplicateConflict({
+      noteId: lookup.noteId,
+      filePath: lookup.filePath,
+      file: options.file,
+      fm: options.fm,
+      cardId,
+    });
+    if (conflict) {
+      return { ok: false, ...conflict };
+    }
     const prevState = lookup.state || fsrs.engine.createNewCardState();
     const nextState = fsrs.engine.forgetCard(prevState, {
       resetCount: options.resetCount !== false,
@@ -736,9 +827,32 @@ class BuiltInFsrsScheduler {
 
   async seedInitialSchedule(seedPlan = [], options = {}) {
     const entries = Array.isArray(seedPlan) ? seedPlan : [];
+    const normPath = options.filePath ? normalizeVaultPath(options.filePath) : null;
+    const baseConflict = this.getDuplicateConflict({
+      noteId: options.noteId || null,
+      filePath: normPath,
+      file: options.file || null,
+      fm: options.fm || null,
+    });
+    if (baseConflict) {
+      return { ok: false, ...baseConflict, seededCount: 0, entries: [] };
+    }
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const cardId = entry.cardUid
+        || (normPath && entry.subCardId ? `${normPath}#${entry.subCardId}` : null);
+      if (!cardId) continue;
+      const entryConflict = this.getDuplicateConflict({
+        cardId,
+        filePath: normPath,
+      });
+      if (entryConflict) {
+        return { ok: false, ...entryConflict, seededCount: 0, entries: [] };
+      }
+    }
+
     const store = this._ensureStore();
     const todayIso = normalizeDateIso(options.today || options.dateIso);
-    const normPath = options.filePath ? normalizeVaultPath(options.filePath) : null;
     const seeded = [];
 
     for (const entry of entries) {

@@ -22,10 +22,11 @@ const { PdfTocSplitModal } = require('./views/pdf-toc-modal.js');
 const { createDefaultSourceRegistry, locator: sourceLocator } = require('./sources/index.js');
 const conceptCore = require('./data/concept.js');
 const vaultMigration = require('./data/vault-migration.js');
-const { EntityIdentityIndex, createIdentityIndexBridge } = require('./data/identity-index.js');
+const { EntityIdentityIndex, createIdentityIndexBridge, generateUuidV4, normalizeUuid, normalizeVaultPath } = require('./data/identity-index.js');
 const fsrs = require('./fsrs/index.js');
 const { createCardSchedulerRegistry } = require('./cards/index.js');
 const { MigrationWizardModal } = require('./views/migration-wizard-modal.js');
+const { StateDiagnosticsModal } = require('./views/state-diagnostics-modal.js');
 const { ConfirmActionModal } = require('./views/confirm-modal.js');
 const priorityCore = require('./data/priority.js');
 const quickAdmit = require('./data/quick-admit.js');
@@ -55,7 +56,12 @@ class MemoFlowPlugin extends BasePlugin {
     this._priorityDiagnostics = new Map();
     this._priorityDiagnosticLog = new Map();
     this.identityIndex = new EntityIdentityIndex();
-    this._identityBridge = createIdentityIndexBridge({ app: this.app, plugin: this, index: this.identityIndex });
+    this._identityBridge = createIdentityIndexBridge({
+      app: this.app,
+      plugin: this,
+      index: this.identityIndex,
+      parseCardNoteWithDiagnostics: fsrs.parser.parseCardNoteWithDiagnostics,
+    });
     this.applyUiTheme();
     this.addSettingTab(new MemoFlowSettingTab(this.app, this));
 
@@ -141,6 +147,11 @@ class MemoFlowPlugin extends BasePlugin {
       name: '一键生成 MemoFlow Bases 预设视图',
       callback: () => this.generateBasesPresetFiles(),
     });
+    this.addCommand({
+      id: 'memoflow-state-diagnostics',
+      name: '状态诊断（重复 ID 与孤儿进度）',
+      callback: () => this.openStateDiagnostics(),
+    });
 
     this._applyChineseCommandNames();
 
@@ -164,6 +175,9 @@ class MemoFlowPlugin extends BasePlugin {
       }));
     }
     if (typeof this.app.vault?.on === 'function') {
+      this.registerEvent(this.app.vault.on('create', file => {
+        if (file?.extension === 'md') this._identityBridge?.onMetadataChanged(file);
+      }));
       this.registerEvent(this.app.vault.on('delete', file => {
         this._identityBridge?.onDelete(file);
         this._schedulePdfHighlightSync();
@@ -380,6 +394,7 @@ class MemoFlowPlugin extends BasePlugin {
       new Notice('请先打开一张卡片笔记。');
       return;
     }
+    this._ensureIdentityBridge().syncFromVault();
     await this._openReviewView('cards', [file.path]);
   }
 
@@ -1966,12 +1981,180 @@ class MemoFlowPlugin extends BasePlugin {
     return vaultMigration.migrationBackupDirFor(this);
   }
 
-  async cleanupOrphanedCardStates(options = {}) {
-    if (!this._identityBridge) {
-      this.identityIndex = this.identityIndex || new EntityIdentityIndex();
-      this._identityBridge = createIdentityIndexBridge({ app: this.app, plugin: this, index: this.identityIndex });
+  _ensureIdentityBridge() {
+    if (!this.identityIndex) {
+      this.identityIndex = new EntityIdentityIndex();
     }
-    return this._identityBridge.cleanupOrphanedCardStates(options);
+    if (!this._identityBridge) {
+      this._identityBridge = createIdentityIndexBridge({
+        app: this.app,
+        plugin: this,
+        index: this.identityIndex,
+        parseCardNoteWithDiagnostics: fsrs.parser.parseCardNoteWithDiagnostics,
+      });
+    }
+    return this._identityBridge;
+  }
+
+  getDuplicateMfIdConflict(fileOrNoteId, { refresh = false } = {}) {
+    const bridge = this._ensureIdentityBridge();
+    if (refresh) {
+      bridge.syncFromVault();
+    }
+    if (!fileOrNoteId) return null;
+
+    let file = null;
+    let filePath = null;
+    let noteId = null;
+    let fm = null;
+
+    if (typeof fileOrNoteId === 'string') {
+      const normalized = normalizeUuid(fileOrNoteId);
+      if (normalized) {
+        noteId = normalized;
+      } else {
+        filePath = fileOrNoteId;
+        file = this.app?.vault?.getAbstractFileByPath?.(fileOrNoteId) || null;
+      }
+    } else if (typeof fileOrNoteId === 'object') {
+      file = fileOrNoteId;
+      filePath = file.path || null;
+    }
+
+    if (file) {
+      fm = this.app?.metadataCache?.getFileCache?.(file)?.frontmatter || null;
+      noteId = normalizeUuid(fm?.mf_id) || noteId;
+    }
+
+    const scheduler = typeof this.getActiveCardScheduler === 'function'
+      ? this.getActiveCardScheduler()
+      : null;
+    if (typeof scheduler?.getDuplicateConflict === 'function') {
+      return scheduler.getDuplicateConflict({ file, filePath, fm, noteId });
+    }
+
+    if (noteId && this.identityIndex.isDuplicateId(noteId)) {
+      const paths = this.identityIndex.getDuplicatePaths(noteId);
+      return {
+        blocked: true,
+        code: 'E_DUPLICATE_MF_ID',
+        noteId,
+        paths,
+        currentPath: filePath ? normalizeVaultPath(filePath) : null,
+        reason: `检测到重复 mf_id（${noteId}），冲突文件：${paths.join(' / ')}`,
+        message: `检测到重复 mf_id（${noteId}），已阻断写入以防止互相覆盖进度。冲突文件：${paths.join('、')}`,
+      };
+    }
+    if (filePath) {
+      const hit = this.identityIndex.getDuplicateForPath(filePath);
+      if (hit) {
+        return {
+          blocked: true,
+          code: 'E_DUPLICATE_MF_ID',
+          noteId: hit.id,
+          paths: hit.paths,
+          currentPath: normalizeVaultPath(filePath),
+          reason: `检测到重复 mf_id（${hit.id}），冲突文件：${hit.paths.join(' / ')}`,
+          message: `检测到重复 mf_id（${hit.id}），已阻断写入以防止互相覆盖进度。冲突文件：${hit.paths.join('、')}`,
+        };
+      }
+    }
+    return null;
+  }
+
+  async regenerateNoteMfId(fileOrPath, { resetProgress = true } = {}) {
+    const file = typeof fileOrPath === 'string'
+      ? this.app?.vault?.getAbstractFileByPath?.(fileOrPath)
+      : fileOrPath;
+    if (!file || typeof file.path !== 'string') {
+      return { ok: false, code: 'E_FILE_NOT_FOUND', message: '找不到目标笔记文件。' };
+    }
+
+    const bridge = this._ensureIdentityBridge();
+    bridge.syncFromVault();
+
+    const fm = this.app?.metadataCache?.getFileCache?.(file)?.frontmatter || {};
+    const oldMfId = normalizeUuid(fm.mf_id);
+
+    let newMfId = generateUuidV4();
+    while (this.identityIndex.hasId(newMfId) || (oldMfId && newMfId === oldMfId)) {
+      newMfId = generateUuidV4();
+    }
+
+    if (typeof this.app?.fileManager?.processFrontMatter !== 'function') {
+      return { ok: false, code: 'E_PROCESS_FRONTMATTER_UNAVAILABLE', message: '当前环境不支持安全写入 Frontmatter。' };
+    }
+
+    await this.app.fileManager.processFrontMatter(file, draft => {
+      draft.mf_id = newMfId;
+    });
+
+    // Update cached frontmatter object synchronously so immediate UI re-renders see the new ID.
+    if (fm && typeof fm === 'object') {
+      fm.mf_id = newMfId;
+    }
+
+    // Clear ONLY legacy path-keyed entries for this file; NEVER touch `${oldMfId}::*`
+    // because those belong to the surviving original note.
+    let removedLegacyKeys = 0;
+    if (resetProgress && this.settings?.fsrs_store && typeof this.settings.fsrs_store === 'object') {
+      const normPath = normalizeVaultPath(file.path);
+      const prefix = `${normPath}#`;
+      for (const key of Object.keys(this.settings.fsrs_store)) {
+        const keyNorm = normalizeVaultPath(key.slice(0, Math.max(0, key.lastIndexOf('#'))));
+        if (key.startsWith(prefix) || (key.includes('#') && keyNorm === normPath)) {
+          delete this.settings.fsrs_store[key];
+          removedLegacyKeys += 1;
+        }
+      }
+      if (removedLegacyKeys > 0 && typeof this.saveSettings === 'function') {
+        await this.saveSettings();
+      }
+    }
+
+    this.identityIndex.upsertFromFrontmatter(file.path, { ...fm, mf_id: newMfId });
+
+    const scheduler = typeof this.getActiveCardScheduler === 'function'
+      ? this.getActiveCardScheduler()
+      : null;
+    if (typeof scheduler?.invalidateCache === 'function') {
+      scheduler.invalidateCache();
+    }
+    if (typeof this._invalidateIRCollection === 'function') {
+      this._invalidateIRCollection(true);
+    }
+
+    this._triggerCardNoteProjectionAsync({ file });
+    if (oldMfId && !this.identityIndex.isDuplicateId(oldMfId)) {
+      const survivorPath = this.identityIndex.getPath(oldMfId);
+      if (survivorPath) {
+        this._triggerCardNoteProjectionAsync({ filePath: survivorPath, noteId: oldMfId });
+      }
+    }
+
+    new Notice('已为当前副本生成新的 mf_id，已作为独立新卡重置。', 6000);
+    return {
+      ok: true,
+      path: file.path,
+      oldMfId,
+      newMfId,
+      removedLegacyKeys,
+      conflictCleared: !oldMfId || !this.identityIndex.isDuplicateId(oldMfId),
+    };
+  }
+
+  async diagnoseVaultState(options = {}) {
+    return this._ensureIdentityBridge().diagnoseVaultState(options);
+  }
+
+  async openStateDiagnostics() {
+    const report = await this.diagnoseVaultState();
+    new StateDiagnosticsModal(this.app, { plugin: this, report }).open();
+    return report;
+  }
+
+  async cleanupOrphanedCardStates(options = {}) {
+    return this._ensureIdentityBridge().cleanupOrphanedCardStates(options);
   }
 
   async previewVaultMigration() {
@@ -2392,6 +2575,7 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async openCardReview() {
+    this._ensureIdentityBridge().syncFromVault();
     const scheduler = this.getActiveCardScheduler();
     if (!scheduler || !scheduler.isReady()) {
       this._notifyCardSchedulerUnavailable(scheduler);

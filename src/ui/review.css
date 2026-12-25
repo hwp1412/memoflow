@@ -389,3 +389,48 @@ body.mf-theme-paper-ink .mf-rv-panel {
 .mf-sr-hidden {
   display: none !important;
 }
+
+.mf-rv-conflict-box {
+  padding: 18px 20px;
+  border: 1px solid var(--text-error, var(--background-modifier-border));
+  border-radius: 8px;
+  background: var(--background-secondary);
+}
+
+.mf-rv-conflict-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-error, var(--text-normal));
+}
+
+.mf-rv-conflict-desc {
+  margin: 8px 0 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.mf-rv-conflict-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.mf-rv-conflict-path-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  font-size: 12px;
+  color: var(--text-normal);
+  word-break: break-all;
+}
+
+.mf-rv-conflict-box .mf-rv-regenerate-id {
+  border-radius: 6px;
+}

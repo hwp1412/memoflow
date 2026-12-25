@@ -523,6 +523,12 @@ class MemoFlowSettingTab extends PluginSettingTab {
 
     new Setting(section).setName('诊断').setHeading();
     new Setting(section)
+      .setName('状态诊断（重复 ID 与孤儿进度）')
+      .setDesc('只读扫描全 Vault 的 mf_id 重复冲突及 fsrs_store 中的失效/已删子卡孤儿进度；支持一键重生成 mf_id 及自动备份 data.json 后安全清理。')
+      .addButton(button => button
+        .setButtonText('打开状态诊断')
+        .onClick(() => { void this.plugin.openStateDiagnostics?.(); }));
+    new Setting(section)
       .setName('调试日志')
       .setDesc('把额外细节写入开发者控制台；日常使用请保持关闭。')
       .addToggle(toggle => toggle.setValue(settings.debug).onChange(value => {

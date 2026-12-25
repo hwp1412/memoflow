@@ -339,6 +339,78 @@ class MemoFlowReviewView extends ItemView {
     panel.appendChild(stage);
     shell.appendChild(panel);
 
+    const conflict = (typeof this.plugin?.getDuplicateMfIdConflict === 'function'
+      ? this.plugin.getDuplicateMfIdConflict(file, { refresh: true })
+      : null) || scheduler?.getDuplicateConflict?.({ file, fm }) || null;
+    if (conflict) {
+      const box = el('div', { cls: 'mf-rv-conflict-box' }, [
+        el('div', { cls: 'mf-rv-conflict-title', text: '检测到重复 mf_id，已阻断复习与写入' }),
+        el('p', {
+          cls: 'mf-rv-conflict-desc',
+          text: `以下笔记共用了同一个 mf_id（${conflict.noteId}）。继续评分会导致两篇笔记互相覆盖 FSRS 记忆进度，系统已阻断本次写入。`,
+        }),
+      ]);
+      const pathList = el('div', { cls: 'mf-rv-conflict-paths' });
+      for (const conflictPath of conflict.paths || []) {
+        const isCurrent = conflictPath === file.path;
+        const row = el('div', { cls: 'mf-rv-conflict-path-row' }, [
+          el('span', { text: isCurrent ? `${conflictPath}（当前文件）` : conflictPath }),
+        ]);
+        if (!isCurrent) {
+          const openBtn = el('button', {
+            cls: 'mf-rv-btn is-subtle',
+            text: '打开',
+            attrs: { type: 'button' },
+          });
+          openBtn.addEventListener('click', () => {
+            const target = this.app.vault.getAbstractFileByPath(conflictPath);
+            if (target) void this.app.workspace.getLeaf('tab').openFile(target);
+          });
+          row.appendChild(openBtn);
+        }
+        pathList.appendChild(row);
+      }
+      box.appendChild(pathList);
+
+      const regenBtn = el('button', {
+        cls: 'mf-rv-btn is-primary mf-rv-regenerate-id',
+        text: '为当前副本重新生成 mf_id（重置为新卡）',
+        attrs: { type: 'button' },
+      });
+      regenBtn.addEventListener('click', async () => {
+        if (this.busy) return;
+        this.busy = true;
+        regenBtn.disabled = true;
+        try {
+          const res = await this.plugin.regenerateNoteMfId?.(file);
+          if (res?.ok) {
+            await this.render();
+            return;
+          }
+          new Notice(res?.message || '重新生成 mf_id 失败，请重试。', 7000);
+        } catch (error) {
+          console.error('[MemoFlow] regenerate mf_id failed', error);
+          new Notice(`重新生成 mf_id 失败：${error.message || '未知错误'}`, 7000);
+        }
+        regenBtn.disabled = false;
+        this.busy = false;
+      });
+      box.appendChild(regenBtn);
+      stage.appendChild(box);
+
+      const actions = el('div', { cls: 'mf-rv-actions' });
+      actions.appendChild(this._actionButton('跳过', async () => {
+        this.index += 1;
+        await this.render();
+      }, { subtle: true }));
+      actions.appendChild(this._actionButton('打开原笔记', async () => {
+        this.busy = false;
+        await this.app.workspace.getLeaf(false).openFile(file);
+      }, { subtle: true }));
+      panel.appendChild(actions);
+      return;
+    }
+
     const todayIso = this._todayIso();
     const dueCards = typeof scheduler?.getDueSubCardsForFile === 'function'
       ? await scheduler.getDueSubCardsForFile(file, todayIso, { fm, includePreviews: true })
@@ -435,6 +507,12 @@ class MemoFlowReviewView extends ItemView {
         const result = typeof scheduler?.review === 'function'
           ? await scheduler.review(card.cardId, rating, { file, fm, dateIso: todayIso })
           : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, todayIso);
+        if (result?.blocked && result?.code === 'E_DUPLICATE_MF_ID') {
+          new Notice(result.message || '检测到重复 mf_id，已阻断本次 FSRS 写入。', 8000);
+          this.busy = false;
+          await this.render();
+          return;
+        }
         if (result?.ok && result?.event?.eventId) {
           this._lastCardReview = {
             eventId: result.event.eventId,

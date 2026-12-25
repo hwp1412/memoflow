@@ -84,11 +84,13 @@ for (const forbidden of ['window.app', 'this.app.plugins', '.innerHTML', '.outer
   expect(!main.includes(forbidden), `main.js contains forbidden API usage: ${forbidden}`);
 }
 expect(!main.includes('getFiles()'), 'main.js enumerates the whole vault: getFiles()');
-// Only src/integration/host-async-storage.js may call getMarkdownFiles() (for
-// cross-folder mf_id lookup on moved/renamed topics, bounded by MAX_SCAN_FILES).
+// Only src/integration/host-async-storage.js (cross-folder mf_id lookup,
+// bounded by MAX_SCAN_FILES) and src/data/identity-index.js (MF-QA-02 /
+// MF-QA-04 full-Vault duplicate mf_id & orphan state diagnostics) may call
+// getMarkdownFiles().
 const mdScanMatches = main.match(/getMarkdownFiles\(\)/g) || [];
 expect(
-  mdScanMatches.length <= 3 && (mdScanMatches.length === 0 || main.includes('MAX_SCAN_FILES')),
+  mdScanMatches.length <= 4 && (mdScanMatches.length === 0 || main.includes('MAX_SCAN_FILES')),
   `unexpected getMarkdownFiles() usage in bundled main.js (${mdScanMatches.length} occurrences)`
 );
 expect(main.includes('memoflow-dashboard'), 'main.js does not register the memoflow-dashboard view');
