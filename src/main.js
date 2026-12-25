@@ -5,6 +5,7 @@ const BasePlugin = require('../main.js');
 const dateCore = require('../date-core.js');
 const hierarchy = require('./data/hierarchy.js');
 const extractCore = require('./data/extract.js');
+const pdfTextCleanup = require('./data/pdf-text-cleanup.js');
 const pdfPage = require('./data/pdf-page.js');
 const pdfHighlight = require('./data/pdf-highlight.js');
 const pdfRegion = require('./data/pdf-region.js');
@@ -1373,9 +1374,16 @@ class MemoFlowPlugin extends BasePlugin {
     const resolvedSource = sourceFile || (view?.file ? this._findSourceForPdf(view.file)?.tfile : null);
     const captured = view ? pdfHighlight.capturePdfSelection(view) : null;
     if (captured && captured.text) {
+      // Step 3.1: PDF selections are hard-wrapped by the text layer. Clean the
+      // copied text before creating the extract and append an exact page link.
+      const pdfPath = view?.file?.path || null;
+      const cleanedText = pdfTextCleanup.appendPdfPageBacklink(
+        pdfTextCleanup.cleanPdfSelectionText(captured.text),
+        { pdfPath, page: captured.page }
+      );
       const created = await this.createTimestampExtract({
         sourceFile: resolvedSource,
-        text: captured.text,
+        text: cleanedText,
         page: captured.page,
         pdfSelection: captured.selection,
         pdfRects: pdfHighlight.serializeRects(captured.rects),
