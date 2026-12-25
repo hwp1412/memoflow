@@ -7,9 +7,7 @@ const Module = require('node:module');
 const {
   locator,
   createPdfAdapter,
-  createEpubAdapter,
   createMediaAdapter,
-  createHtmlAdapter,
   createMarkdownAdapter,
   createDefaultSourceRegistry,
   createSourceOpener,
@@ -108,15 +106,13 @@ test('normalizeVaultPath delegates to obsidian.normalizePath when injected and n
   assert.equal(locator.normalizeVaultPath('./Sources/Note.md'), 'Sources/Note.md');
 });
 
-test('all 5 adapters register with priority ordering and return standard OpenSourceResult', async () => {
+test('all 3 adapters register with priority ordering and return standard OpenSourceResult', async () => {
   const registry = createDefaultSourceRegistry();
-  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'epub', 'media', 'html', 'md']);
+  assert.deepEqual(registry.list().map(a => a.kind), ['pdf', 'media', 'md']);
 
   const env = makeMockEnv();
   const pdfBin = env.addFile('Attachments/book.pdf', 'pdf');
-  const epubBin = env.addFile('Attachments/book.epub', 'epub');
   const mediaBin = env.addFile('Attachments/talk.mp4', 'mp4');
-  const htmlBin = env.addFile('Attachments/article.html', 'html');
   const mdNote = env.addFile('Sources/Note.md', 'md', { type: 'source', read_point_line: 18 });
 
   const ctx = {
@@ -138,18 +134,6 @@ test('all 5 adapters register with priority ordering and return standard OpenSou
   assert.equal(pdfRes.targetPath, 'Attachments/book.pdf');
   assert.equal(pdfRes.locator.page, 14);
 
-  // EPUB adapter
-  const epubAdapter = createEpubAdapter();
-  const epubNote = env.addFile('Sources/Ebook.md', 'md', {
-    type: 'source', mf_id: EPUB_UUID, epub_vault_path: 'Attachments/book.epub', epub_cfi: 'ch:2:b:4',
-  });
-  assert.equal(epubAdapter.resolveTargetFile(env.frontmatters.get(epubNote.path), ctx), epubBin);
-  const epubRes = await epubAdapter.openSource(epubNote, env.frontmatters.get(epubNote.path), ctx);
-  assert.equal(epubRes.ok, true);
-  assert.equal(epubRes.kind, 'epub');
-  assert.equal(epubRes.mode, 'native-source');
-  assert.equal(epubRes.locator.cfi, 'ch:2:b:4');
-
   // Media adapter
   const mediaAdapter = createMediaAdapter();
   const mediaNote = env.addFile('Sources/Talk.md', 'md', {
@@ -165,22 +149,6 @@ test('all 5 adapters register with priority ordering and return standard OpenSou
   assert.equal(mediaRes.locator.startSec, 95);
   assert.deepEqual(env.calls.ephemeral[0], { time: 95 });
 
-  // HTML adapter (default opens clean Markdown source note; preferRawHtml opens .html file)
-  const htmlAdapter = createHtmlAdapter();
-  const htmlNote = env.addFile('Sources/Web.md', 'md', {
-    type: 'source', source_type: 'html', mf_id: HTML_UUID, html_vault_path: 'Attachments/article.html', source_url: 'https://example.com/a',
-  });
-  assert.equal(htmlAdapter.matchesFile(htmlBin), true);
-  const htmlRes = await htmlAdapter.openSource(htmlNote, env.frontmatters.get(htmlNote.path), ctx);
-  assert.equal(htmlRes.ok, true);
-  assert.equal(htmlRes.kind, 'html');
-  assert.equal(htmlRes.mode, 'note-shell');
-  assert.equal(htmlRes.notePath, 'Sources/Web.md');
-  const htmlRawRes = await htmlAdapter.openSource(htmlNote, env.frontmatters.get(htmlNote.path), { ...ctx, preferRawHtml: true });
-  assert.equal(htmlRawRes.ok, true);
-  assert.equal(htmlRawRes.mode, 'native-source');
-  assert.equal(htmlRawRes.targetPath, 'Attachments/article.html');
-
   // Markdown adapter
   const mdAdapter = createMarkdownAdapter();
   const mdRes = await mdAdapter.openSource(mdNote, env.frontmatters.get(mdNote.path), ctx);
@@ -190,7 +158,7 @@ test('all 5 adapters register with priority ordering and return standard OpenSou
   assert.deepEqual(env.calls.cursors[0], { line: 17, ch: 0 });
 });
 
-test('SourceOpener cleanly separates PDF/EPUB native reader vs Markdown note shell', async () => {
+test('SourceOpener cleanly separates PDF native reader vs Markdown note shell', async () => {
   const env = makeMockEnv();
   env.addFile('Attachments/book.pdf', 'pdf');
   env.addFile('Sources/Book.md', 'md', {

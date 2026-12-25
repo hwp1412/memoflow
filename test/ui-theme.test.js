@@ -8,10 +8,9 @@ const Module = require('node:module');
 
 const ROOT = path.join(__dirname, '..');
 
-test('dashboard, review, and refine stylesheets default to Typora GitHub and preserve Paper-and-Ink', () => {
+test('dashboard and review stylesheets default to Typora GitHub and preserve Paper-and-Ink', () => {
   const dashboard = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'dashboard.css'), 'utf8');
   const review = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'review.css'), 'utf8');
-  const refine = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'refine.css'), 'utf8');
 
   assert.match(dashboard, /--mf-bg:\s*#ffffff;/);
   assert.match(dashboard, /--mf-surface-2:\s*#f6f8fa;/);
@@ -26,11 +25,6 @@ test('dashboard, review, and refine stylesheets default to Typora GitHub and pre
   assert.match(review, /body\.mf-theme-paper-ink \.mf-review-view/);
   assert.match(review, /--mf-rv-bg:\s*#f5f1e8;/);
 
-  assert.match(refine, /--mf-rf-surface:\s*#ffffff;/);
-  assert.match(refine, /--mf-rf-surface-2:\s*#f6f8fa;/);
-  assert.match(refine, /--mf-rf-accent:\s*#4183c4;/);
-  assert.match(refine, /body\.mf-theme-paper-ink \.modal\.mf-refine-modal-host/);
-  assert.match(refine, /--mf-rf-surface:\s*#fbf8f1;/);
 });
 
 test('applyUiTheme defaults to typora-github, toggles paper-ink class, and coerces invalid values', () => {

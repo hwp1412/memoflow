@@ -488,7 +488,7 @@ class MemoFlowSettingTab extends PluginSettingTab {
 
     new Setting(section)
       .setName('界面主题')
-      .setDesc('控制学习面板、统一复习页、精简弹窗与阅读条的视觉风格，切换后立即生效。')
+      .setDesc('控制学习面板、统一复习页与阅读条的视觉风格，切换后立即生效。')
       .addDropdown(dropdown => {
         for (const [value, label] of Object.entries(UI_THEME_LABELS)) {
           dropdown.addOption(value, label);
