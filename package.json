@@ -19,7 +19,7 @@
     "build": "node scripts/build.mjs",
     "preview:memoflow": "node scripts/build.mjs --preview",
     "verify:memoflow": "node scripts/build.mjs && node --check dist/memoflow/main.js && node scripts/validate-memoflow.mjs && node scripts/validate-release.mjs && node --test test/*.test.js",
-    "check": "node --check main.js && node --check tree-core.js && node --check status-core.js && node --check spaced-repetition-core.js && node --check date-core.js && node --check topic-core.js && npm run verify:memoflow",
+    "check": "node --check main.js && node --check status-core.js && node --check spaced-repetition-core.js && node --check date-core.js && node --check topic-core.js && npm run verify:memoflow",
     "seed:test-vault": "node scripts/seed-test-vault.mjs",
     "screenshot:memoflow": "node scripts/screenshot.mjs",
     "seed:book": "node scripts/seed-book-workflow.mjs"
