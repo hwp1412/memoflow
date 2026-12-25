@@ -30,6 +30,7 @@ const { ConfirmActionModal } = require('./views/confirm-modal.js');
 const priorityCore = require('./data/priority.js');
 const quickAdmit = require('./data/quick-admit.js');
 const markdownTemplates = require('./data/markdown-templates.js');
+const basesPresets = require('./data/bases-presets.js');
 const cardCore = require('./data/card.js');
 const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
@@ -134,6 +135,11 @@ class MemoFlowPlugin extends BasePlugin {
       id: 'memoflow-quick-admit',
       name: '加入 MemoFlow 学习队列',
       callback: () => this.quickAdmitFile(),
+    });
+    this.addCommand({
+      id: 'memoflow-generate-bases-presets',
+      name: '一键生成 MemoFlow Bases 预设视图',
+      callback: () => this.generateBasesPresetFiles(),
     });
 
     this._applyChineseCommandNames();
@@ -763,6 +769,25 @@ class MemoFlowPlugin extends BasePlugin {
     if (typeof this._invalidateIRCollection === 'function') this._invalidateIRCollection(true);
     new Notice(`已加入学习队列：${file.basename}`);
     return file;
+  }
+
+  async generateBasesPresetFiles() {
+    const plan = basesPresets.planBasesPresetWrites(name => Boolean(this.app.vault.getAbstractFileByPath(name)));
+    const created = [];
+    for (const file of plan.create) {
+      try {
+        await this.app.vault.create(file.name, file.content);
+        created.push(file.name);
+      } catch (error) {
+        console.error('[MemoFlow] could not create Bases preset', file.name, error);
+        new Notice(`创建 Bases 预设失败：${file.name} — ${error.message || '未知错误'}`, 7000);
+      }
+    }
+    if (plan.skipped.length) {
+      new Notice(`已存在，已跳过（不覆盖）：${plan.skipped.join('、')}`, 6000);
+    }
+    if (created.length) new Notice(`已生成 Bases 预设：${created.join('、')}`, 6000);
+    return { created, skipped: plan.skipped };
   }
 
   _templateTimeString() {
