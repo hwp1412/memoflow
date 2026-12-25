@@ -132,6 +132,7 @@ class BuiltInFsrsScheduler {
     this._listeners = new Set();
     if (typeof onReviewEvent === 'function') this._listeners.add(onReviewEvent);
     this._undoJournal = new Map();
+    this._parseDiagnostics = new Map();
     this._storeRevision = 0;
   }
 
@@ -222,7 +223,14 @@ class BuiltInFsrsScheduler {
     return opts;
   }
 
-  _configSignature(cfg, sep) {
+  _configSignature(cfg, sep, now = null) {
+    let intradayBucket = null;
+    const hasIntradaySteps = (Array.isArray(cfg.learningSteps) && cfg.learningSteps.length > 0)
+      || (Array.isArray(cfg.relearningSteps) && cfg.relearningSteps.length > 0);
+    if (hasIntradaySteps && now != null) {
+      const ms = now instanceof Date ? now.getTime() : Date.parse(String(now));
+      if (Number.isFinite(ms)) intradayBucket = Math.floor(ms / 60000);
+    }
     return JSON.stringify([
       this._storeRevision,
       cfg.desiredRetention,
@@ -232,6 +240,7 @@ class BuiltInFsrsScheduler {
       cfg.relearningSteps,
       sep.multilineCardSeparator,
       sep.multilineReversedCardSeparator,
+      intradayBucket,
     ]);
   }
 
@@ -244,11 +253,23 @@ class BuiltInFsrsScheduler {
 
   _findRowByPathOrNoteId({ filePath = null, noteId = null } = {}) {
     const rows = this._getCardRows();
-    const normPath = filePath ? normalizeVaultPath(filePath) : null;
     const normId = noteId ? String(noteId).trim().toLowerCase() : null;
+    const indexedPath = normId && typeof this.plugin?.identityIndex?.getPath === 'function'
+      ? this.plugin.identityIndex.getPath(normId)
+      : null;
+    const normPath = filePath ? normalizeVaultPath(filePath) : (indexedPath ? normalizeVaultPath(indexedPath) : null);
     for (const row of rows) {
       if (normId && extractNoteMfId(row.fm) === normId) return row;
       if (normPath && normalizeVaultPath(row.tfile.path) === normPath) return row;
+    }
+    if (normPath && this.plugin?.app?.vault?.getAbstractFileByPath) {
+      const file = this.plugin.app.vault.getAbstractFileByPath(normPath);
+      if (file) {
+        const fm = this.plugin.app.metadataCache?.getFileCache?.(file)?.frontmatter || null;
+        if (!fm || isActiveCardFrontmatter(fm)) {
+          return { tfile: file, fm: fm || { type: 'card', ...(normId ? { mf_id: normId } : {}) } };
+        }
+      }
     }
     return null;
   }
@@ -304,17 +325,45 @@ class BuiltInFsrsScheduler {
     };
   }
 
-  _parseCardContent(content, frontmatter = null) {
+  _parseCardContentWithDiagnostics(content, frontmatter = null, filePath = null) {
     const sep = this._separatorOptions(frontmatter);
     // Parse sub-cards only; NEVER read or import <!--SR:...--> scheduling metadata here.
-    return fsrs.parser.parseCardNote(content, sep);
+    const parsed = typeof fsrs.parser.parseCardNoteWithDiagnostics === 'function'
+      ? fsrs.parser.parseCardNoteWithDiagnostics(content, sep)
+      : { cards: fsrs.parser.parseCardNote(content, sep), diagnostics: [], ok: true };
+    if (filePath) {
+      const normPath = normalizeVaultPath(filePath);
+      if (Array.isArray(parsed.diagnostics) && parsed.diagnostics.length > 0) {
+        this._parseDiagnostics.set(normPath, parsed.diagnostics.map(d => ({ ...d, filePath: normPath })));
+      } else {
+        this._parseDiagnostics.delete(normPath);
+      }
+    }
+    return parsed;
+  }
+
+  _parseCardContent(content, frontmatter = null, filePath = null) {
+    return this._parseCardContentWithDiagnostics(content, frontmatter, filePath).cards;
+  }
+
+  getParseDiagnostics(filePath = null) {
+    if (filePath != null) {
+      const norm = normalizeVaultPath(filePath);
+      return (this._parseDiagnostics.get(norm) || []).map(d => ({ ...d }));
+    }
+    const all = [];
+    for (const list of this._parseDiagnostics.values()) {
+      for (const item of list) all.push({ ...item });
+    }
+    return all;
   }
 
   async _evaluateRow(row, dateIso, { cfg, includePreviews = false, now } = {}) {
     const file = row.tfile;
     if (!file || !this.plugin?.app?.vault?.cachedRead) return [];
     const content = await this.plugin.app.vault.cachedRead(file).catch(() => '');
-    const subCards = this._parseCardContent(content, row.fm);
+    const parsed = this._parseCardContentWithDiagnostics(content, row.fm, file.path);
+    const subCards = parsed.cards;
     if (!subCards.length) return [];
 
     const store = this._ensureStore();
@@ -359,7 +408,7 @@ class BuiltInFsrsScheduler {
     if (!rows.length) return [];
 
     const includePreviews = Boolean(options.includePreviews);
-    const configSignature = `${this._configSignature(cfg, sep)}|prev:${includePreviews ? 1 : 0}`;
+    const configSignature = `${this._configSignature(cfg, sep, options.now)}|prev:${includePreviews ? 1 : 0}`;
     const perRow = await this.scanner.scan(rows, {
       schedulerId: this.id,
       dateIso,
@@ -405,7 +454,7 @@ class BuiltInFsrsScheduler {
 
     const cfg = this._getFsrsConfig(options);
     const sep = this._separatorOptions();
-    const configSignature = `${this._configSignature(cfg, sep)}|prev:0`;
+    const configSignature = `${this._configSignature(cfg, sep, options.now)}|prev:0`;
     const items = await this.scanner.evaluateFile(file, {
       schedulerId: this.id,
       dateIso,
@@ -739,8 +788,67 @@ class BuiltInFsrsScheduler {
     };
   }
 
+  markEventUndone(eventId, undoEventId = null) {
+    const id = String(eventId || '').trim();
+    if (!id) return false;
+    const record = this._undoJournal.get(id);
+    if (!record) return false;
+    const marker = undoEventId || generateUuidV4();
+    record.undoneByEventId = marker;
+    if (record.event) record.event.undoneByEventId = marker;
+    return true;
+  }
+
+  async seedInitialSchedule(seedPlan = [], options = {}) {
+    const entries = Array.isArray(seedPlan) ? seedPlan : [];
+    const store = this._ensureStore();
+    const todayIso = normalizeDateIso(options.today || options.dateIso);
+    const normPath = options.filePath ? normalizeVaultPath(options.filePath) : null;
+    const seeded = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const cardId = entry.cardUid
+        || (normPath && entry.subCardId ? `${normPath}#${entry.subCardId}` : null);
+      if (!cardId) continue;
+      if (!options.overwrite && Object.prototype.hasOwnProperty.call(store, cardId)) {
+        seeded.push({ cardId, skipped: true, state: { ...store[cardId] } });
+        continue;
+      }
+      const state = fsrs.engine.createNewCardState();
+      state.due = isValidDateString(entry.initialDueDate) ? entry.initialDueDate : todayIso;
+      state.algorithmVersion = this.algorithmVersion;
+      store[cardId] = state;
+      seeded.push({ cardId, skipped: false, state: { ...state } });
+    }
+
+    if (seeded.some(item => !item.skipped)) {
+      this._storeRevision += 1;
+      if (normPath) this.scanner.invalidate(normPath);
+      if (typeof this.plugin?.saveSettings === 'function') {
+        await this.plugin.saveSettings();
+      }
+      if (typeof this.plugin?._invalidateIRCollection === 'function') {
+        this.plugin._invalidateIRCollection(false);
+      }
+    }
+
+    return {
+      ok: true,
+      scheduler: this.id,
+      algorithmVersion: this.algorithmVersion,
+      seededCount: seeded.filter(item => !item.skipped).length,
+      entries: seeded,
+    };
+  }
+
   invalidateCache(filePath = null) {
     this._storeRevision += 1;
+    if (filePath == null) {
+      this._parseDiagnostics.clear();
+    } else {
+      this._parseDiagnostics.delete(normalizeVaultPath(filePath));
+    }
     this.scanner.invalidate(filePath);
   }
 }

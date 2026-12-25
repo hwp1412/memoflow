@@ -111,9 +111,32 @@ function parseAnchorSpec(rawSpec) {
 }
 
 function extractCardAnchor(text) {
-  const match = MF_CID_SINGLE_RE.exec(String(text || ''));
-  if (!match) return null;
-  return parseAnchorSpec(match[1]);
+  const source = String(text || '');
+  MF_CID_RE.lastIndex = 0;
+  const specs = [];
+  let match;
+  while ((match = MF_CID_RE.exec(source))) {
+    const parsed = parseAnchorSpec(match[1]);
+    if (parsed) specs.push(parsed);
+  }
+  if (!specs.length) return null;
+  if (specs.length === 1) return specs[0];
+  // Multiple single <!--mf-cid:...--> anchors on one block (e.g., Schedule cloze):
+  // map them sequentially to c1, c2, ... so each cloze sub-card consumes its exact subCardId.
+  const allSingle = specs.every(s => s.kind === 'single');
+  if (allSingle) {
+    const map = {};
+    specs.forEach((s, idx) => {
+      map[`c${idx + 1}`] = s.baseId;
+    });
+    return {
+      kind: 'map',
+      raw: specs.map(s => s.raw).join(' '),
+      map,
+      baseId: specs[0].baseId,
+    };
+  }
+  return specs[0];
 }
 
 function stripCardAnchors(text) {

@@ -168,6 +168,28 @@ export async function auditVault({ vaultDir, profile = 'auto', baseline = null, 
   }
   const byId = indexTopics(topics);
 
+  const FORBIDDEN_CARD_MF_FIELDS = new Set([
+    'mf_revision',
+    'mf_ideal_due',
+    'mf_interval_days',
+    'mf_not_before',
+    'mf_scheduler_version',
+    'mf_last_event_id',
+  ]);
+  const ALLOWED_CARD_MF_FIELDS = new Set([
+    'mf_id',
+    'mf_parent_id',
+    'mf_root_id',
+    'mf_is_leech',
+    'mf_scheduler',
+  ]);
+  const isForbiddenCardMfField = key => {
+    if (!key.startsWith('mf_')) return false;
+    if (FORBIDDEN_CARD_MF_FIELDS.has(key)) return true;
+    if (ALLOWED_CARD_MF_FIELDS.has(key) || key.startsWith('mf_card_')) return false;
+    return true;
+  };
+
   let sourceCount = 0;
   let extractCount = 0;
   let cardCount = 0;
@@ -176,8 +198,11 @@ export async function auditVault({ vaultDir, profile = 'auto', baseline = null, 
     const fm = topic.fm;
     if (fm.type === 'card') {
       cardCount += 1;
-      const leaked = Object.keys(fm).filter(key => key.startsWith('mf_'));
+      const leaked = Object.keys(fm).filter(isForbiddenCardMfField);
       if (leaked.length) check(checks, 'FAIL', 'CARD_MF_FIELDS', `Card 出现 MF-US-1 字段：${topic.basename}（${leaked.join(',')}）`);
+      if (fm.mf_id && !UUID_RE.test(String(fm.mf_id))) {
+        check(checks, 'FAIL', 'MF_ID_INVALID', `Card mf_id 不是持久 UUID：${topic.basename} (${fm.mf_id})`);
+      }
       continue;
     }
     sourceCount += fm.type === 'source' ? 1 : 0;

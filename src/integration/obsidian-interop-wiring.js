@@ -34,6 +34,7 @@ function attachObsidianInterop(plugin, { obsidianModule = null, onExternalEditDi
     app: plugin.app,
     plugin,
     registry,
+    identityIndex: plugin.identityIndex || null,
   });
 
   const externalEditGuard = createExternalEditGuard({

@@ -384,6 +384,10 @@ class ReviewEventStore {
     return run;
   }
 
+  async flush() {
+    await this._writeQueue;
+  }
+
   async _ensureBaseDir() {
     if (this.baseDir && typeof this.adapter.mkdir === 'function') {
       const exists = typeof this.adapter.exists === 'function' ? await this.adapter.exists(this.baseDir) : false;
@@ -528,7 +532,8 @@ class ReviewEventStore {
   }
 
   async appendUndo(undoEventInput, targetEventId) {
-    const targetId = String(targetEventId || undoEventInput?.targetEventId || '').trim();
+    const rawTargetId = String(targetEventId || undoEventInput?.targetEventId || '').trim();
+    const targetId = normalizeUuidLike(rawTargetId);
     if (!targetId) {
       throw new RangeError('targetEventId is required for appendUndo');
     }

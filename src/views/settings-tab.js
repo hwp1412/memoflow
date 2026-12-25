@@ -288,6 +288,21 @@ class MemoFlowSettingTab extends PluginSettingTab {
         settings.mix_cards = value;
         save();
       }));
+
+    new Setting(section)
+      .setName('阅读主题与卡片混排比例')
+      .setDesc('控制每日混合队列中 Topic 与闪卡的穿插节奏（默认 1:1 均衡）。')
+      .addDropdown(dropdown => dropdown
+        .addOption('1:1', '均衡 1:1（默认）')
+        .addOption('1:3', '卡片优先 1:3')
+        .addOption('2:1', '阅读优先 2:1')
+        .addOption('topics-first', '先阅读后卡片')
+        .addOption('cards-first', '先卡片后阅读')
+        .setValue(settings.topic_item_ratio || '1:1')
+        .onChange(value => {
+          settings.topic_item_ratio = value || '1:1';
+          save();
+        }));
   }
 
   _inlineCards(root) {

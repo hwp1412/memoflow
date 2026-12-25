@@ -223,8 +223,13 @@ function forgetCard(cardState, { resetCount = true } = {}) {
 }
 
 function isCardDue(cardState, todayIso, options = {}) {
-  if (!cardState || cardState.state === STATES.NEW || !cardState.due) return true;
+  if (!cardState || !cardState.due) return true;
   if (!isValidDateString(todayIso)) return false;
+  if (cardState.state === STATES.NEW) {
+    // Unscheduled new cards have due: null (handled above). Manually seeded new cards
+    // (e.g. Schedule cloze with a custom future initialDueDate) respect their due date.
+    return cardState.due <= todayIso;
+  }
   if (cardState.due < todayIso) return true;
   if (cardState.due > todayIso) return false;
   // Same calendar day: if an intraday timestamp (dueAt) and `now` are both provided,

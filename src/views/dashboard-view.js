@@ -5,6 +5,7 @@ const { createDashboard } = require('../ui/dashboard.js');
 const { buildModel } = require('../data/model.js');
 const { buildDemoModel } = require('../data/demo.js');
 const { normalizeVaultPath } = require('../sources/locator.js');
+const { handleDashboardAnalyticsAction } = require('../analytics/dashboard-adapter.js');
 const copy = require('../ui/copy.js');
 
 const VIEW_TYPE = 'memoflow-dashboard';
@@ -244,8 +245,51 @@ class MemoFlowDashboardView extends ItemView {
       case 'open-pdf':
         await this.openPdf(data.path);
         return;
-      default:
+      default: {
+        const analyticsService = typeof this.plugin?.getAnalyticsService === 'function'
+          ? this.plugin.getAnalyticsService()
+          : (this.plugin?.analyticsService || null);
+        const analyticsOutcome = await handleDashboardAnalyticsAction(action, data, {
+          analyticsService,
+          model: this.model,
+          rows: typeof this.plugin?.getIRRows === 'function' ? this.plugin.getIRRows() : [],
+          cards: this.plugin?.settings?.fsrs_store || {},
+          onExported: async result => {
+            if (!result?.safe) {
+              new Notice('导出安全校验未通过，已取消导出。', 6000);
+              return;
+            }
+            let copied = false;
+            try {
+              if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(result.content);
+                copied = true;
+              }
+            } catch {
+              copied = false;
+            }
+            const label = String(result.format || 'json').toUpperCase();
+            new Notice(copied
+              ? `已复制脱敏 ${label} 统计导出到剪贴板（${result.eventCount || 0} 条记录）。`
+              : `已生成脱敏 ${label} 统计导出（${result.eventCount || 0} 条记录）。`, 5000);
+          },
+          onOpenLeeches: async () => {
+            if (typeof this.plugin?.openLeechReview === 'function') {
+              await this.plugin.openLeechReview();
+            }
+          },
+          onUndoComplete: async result => {
+            if (result?.ok) {
+              new Notice('已撤销上次卡片评分。');
+              await this.refresh({ initial: false });
+            } else if (result?.message) {
+              new Notice(result.message, 6000);
+            }
+          },
+        });
+        if (analyticsOutcome?.handled) return;
         return;
+      }
     }
   }
 

@@ -5,6 +5,10 @@ const selectors = require('./selectors.js');
 const text = require('./text.js');
 const { buildDemoModel } = require('./demo.js');
 const { createCardSchedulerRegistry } = require('../cards/index.js');
+const {
+  buildDashboardAnalytics,
+  enrichDashboardModel,
+} = require('../analytics/dashboard-adapter.js');
 
 function resolveActiveCardScheduler(plugin) {
   if (!plugin) return null;
@@ -184,7 +188,7 @@ async function buildModel({ plugin, isMobile = false, demo = false, today: today
   const progress = totalForProgress <= 0 ? 1 : Math.min(1, counts.reviewedToday / totalForProgress);
   const estimatedMinutes = counts.due <= 0 ? 0 : Math.max(5, Math.round((counts.due * 1.5) / 5) * 5);
 
-  return {
+  const baseModel = {
     today,
     dateLabel: text.formatDateLabel(today),
     counts,
@@ -221,6 +225,35 @@ async function buildModel({ plugin, isMobile = false, demo = false, today: today
       }
       : null,
   };
+
+  let analytics = null;
+  try {
+    const analyticsService = typeof plugin?.getAnalyticsService === 'function'
+      ? plugin.getAnalyticsService()
+      : (plugin?.analyticsService || null);
+    if (analyticsService && typeof analyticsService.buildAnalyticsSnapshot === 'function') {
+      analytics = await analyticsService.buildAnalyticsSnapshot({
+        rows,
+        fsrsStore: settings.fsrs_store || {},
+        todayIso,
+        mode,
+        settings,
+      });
+    } else {
+      analytics = buildDashboardAnalytics({
+        events: [],
+        rows,
+        fsrsStore: settings.fsrs_store || {},
+        todayIso,
+        mode,
+        settings,
+      });
+    }
+  } catch (error) {
+    console.warn('[MemoFlow] failed to enrich dashboard analytics', error);
+  }
+
+  return analytics ? enrichDashboardModel(baseModel, analytics) : baseModel;
 }
 
 module.exports = { buildModel };

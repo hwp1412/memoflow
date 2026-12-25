@@ -47,6 +47,8 @@ const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
 const { resolveMobilePdfTarget } = require('./platform/pdf.js');
 const { attachObsidianInterop } = require('./integration/obsidian-interop-wiring.js');
+const { attachSuperMemoWiring } = require('./integration/supermemo-wiring.js');
+const { createAnalyticsService } = require('./analytics/dashboard-adapter.js');
 
 const READER_TYPES = new Set(['source', 'extract', 'card']);
 
@@ -69,6 +71,9 @@ class MemoFlowPlugin extends BasePlugin {
     this.registerView(REVIEW_VIEW_TYPE, leaf => new MemoFlowReviewView(leaf, this));
     this.registerView(EPUB_VIEW_TYPE, leaf => new MemoFlowEpubView(leaf, this));
     this._obsidianInterop = attachObsidianInterop(this);
+    this._superMemoWiring = attachSuperMemoWiring(this);
+    this.getAnalyticsService();
+    this.getCardSchedulerRegistry();
     this.addRibbonIcon('layout-dashboard', 'MemoFlow：学习面板', () => this.openMemoFlow());
     this.addCommand({
       id: 'open-memoflow',
@@ -228,11 +233,92 @@ class MemoFlowPlugin extends BasePlugin {
     });
   }
 
+  getAnalyticsService() {
+    if (!this._analyticsService) {
+      const vaultAdapter = this.app?.vault?.adapter
+        && typeof this.app.vault.adapter.read === 'function'
+        && typeof this.app.vault.adapter.write === 'function'
+        ? this.app.vault.adapter
+        : null;
+      const plugin = this;
+      const cardStateStore = {
+        async getCardState(cardId) {
+          const store = plugin._ensureFsrsStore();
+          const val = store[cardId];
+          return val == null ? null : JSON.parse(JSON.stringify(val));
+        },
+        async setCardState(cardId, state) {
+          const store = plugin._ensureFsrsStore();
+          if (state == null) delete store[cardId];
+          else store[cardId] = JSON.parse(JSON.stringify(state));
+        },
+        async deleteCardState(cardId) {
+          const store = plugin._ensureFsrsStore();
+          delete store[cardId];
+        },
+      };
+      this._analyticsService = createAnalyticsService({
+        vaultAdapter,
+        cardStateStore,
+        leechThreshold: this.settings?.cards?.leech_threshold ?? 8,
+        desiredRetention: this.settings?.cards?.desired_retention ?? 0.9,
+      });
+    }
+    return this._analyticsService;
+  }
+
+  async flushAnalyticsEvents() {
+    const svc = this._analyticsService;
+    if (svc?.eventStore && typeof svc.eventStore.flush === 'function') {
+      await svc.eventStore.flush();
+    }
+  }
+
+  _resolveCardFileForProjection({ file = null, filePath = null, noteId = null } = {}) {
+    if (file) return file;
+    const candidatePath = filePath
+      || (noteId && typeof this.identityIndex?.getPath === 'function' ? this.identityIndex.getPath(noteId) : null);
+    if (!candidatePath) return null;
+    if (typeof this._fileByPath === 'function') {
+      const found = this._fileByPath(candidatePath);
+      if (found) return found;
+    }
+    return this.app?.vault?.getAbstractFileByPath?.(candidatePath) || null;
+  }
+
+  _triggerCardNoteProjectionAsync(target = {}) {
+    if (typeof this.syncCardNoteProjection !== 'function') return;
+    const file = this._resolveCardFileForProjection(target);
+    if (!file) return;
+    Promise.resolve(this.syncCardNoteProjection(file)).catch(error => {
+      console.warn('[MemoFlow] async card note projection sync failed', error);
+    });
+  }
+
   getCardSchedulerRegistry() {
     if (!this._cardSchedulerRegistry) {
       this._cardSchedulerRegistry = createCardSchedulerRegistry({ plugin: this });
+      // Agent 2 <-> Agent 4: persist card review/forget events into sharded JSONL log (never data.json).
+      const analyticsHook = this.getAnalyticsService().createCardReviewHook();
+      this._cardSchedulerRegistry.onReviewEvent(event => {
+        Promise.resolve(analyticsHook(event)).catch(error => {
+          console.warn('[MemoFlow] review event log write failed', error);
+        });
+        // Agent 2 <-> Agent 3: async one-way projection of 6 card summary properties (non-blocking).
+        this._triggerCardNoteProjectionAsync({
+          filePath: event?.filePath || null,
+          noteId: event?.noteId || null,
+        });
+      });
     }
     return this._cardSchedulerRegistry;
+  }
+
+  getCardParseDiagnostics(filePath = null) {
+    const builtin = this.getCardSchedulerRegistry().get('builtin-fsrs');
+    return typeof builtin?.getParseDiagnostics === 'function'
+      ? builtin.getParseDiagnostics(filePath)
+      : [];
   }
 
   getActiveCardScheduler() {
@@ -2635,7 +2721,63 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async undoCardReview(eventId, options = {}) {
-    return this.getActiveCardScheduler().undoReview(eventId, options);
+    const scheduler = this.getActiveCardScheduler();
+    const analytics = this.getAnalyticsService();
+    await this.flushAnalyticsEvents();
+
+    const targetEventId = eventId ? String(eventId).trim() : null;
+    const targetCardId = options.cardId || options.entityId || null;
+
+    if (analytics?.undoService && (targetEventId || targetCardId)) {
+      const storedEvent = targetEventId
+        ? await analytics.eventStore.getById(targetEventId)
+        : await analytics.eventStore.getLatestEvent(targetCardId, { onlyUndoable: true });
+
+      if (storedEvent) {
+        const undoRes = await analytics.undoReviewById(storedEvent.eventId, options);
+        if (!undoRes?.ok) return undoRes;
+
+        if (typeof scheduler?.markEventUndone === 'function') {
+          scheduler.markEventUndone(storedEvent.eventId, undoRes.undoEvent?.eventId || null);
+        }
+        const resolvedFile = this._resolveCardFileForProjection({
+          file: options.file || null,
+          filePath: options.filePath || null,
+          noteId: storedEvent.noteId || null,
+        });
+        if (typeof scheduler?.invalidateCache === 'function') {
+          scheduler.invalidateCache(resolvedFile?.path || options.filePath || null);
+        }
+        if (typeof this.saveSettings === 'function') {
+          await this.saveSettings();
+        }
+        if (typeof this._invalidateIRCollection === 'function') {
+          this._invalidateIRCollection(false);
+        }
+        this._triggerCardNoteProjectionAsync({
+          file: resolvedFile,
+          filePath: options.filePath || null,
+          noteId: storedEvent.noteId || null,
+        });
+        return {
+          ok: true,
+          eventId: storedEvent.eventId,
+          undoEventId: undoRes.undoEvent?.eventId || null,
+          undoEvent: undoRes.undoEvent || null,
+          cardId: storedEvent.entityId,
+          restoredState: undoRes.restoredState,
+        };
+      }
+    }
+
+    const fallbackRes = await scheduler.undoReview(targetEventId, options);
+    if (fallbackRes?.ok) {
+      this._triggerCardNoteProjectionAsync({
+        file: options.file || null,
+        filePath: options.filePath || null,
+      });
+    }
+    return fallbackRes;
   }
 
   async openCardSourceNote(cardFile) {

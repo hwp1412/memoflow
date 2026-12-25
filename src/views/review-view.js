@@ -42,6 +42,7 @@ class MemoFlowReviewView extends ItemView {
     this.srModal = null;
     this.srNoteLeaf = null;
     this.answerShown = false;
+    this._lastCardReview = null;
   }
 
   getViewType() {
@@ -100,25 +101,75 @@ class MemoFlowReviewView extends ItemView {
   _header(panel) {
     const total = Math.max(1, this.paths.length);
     const position = Math.min(this.index + 1, total);
+    const progressChildren = [el('span', { text: `${position} / ${total}` })];
+    const scheduler = this._getCardScheduler();
+    if (this._lastCardReview && scheduler?.getCapabilities?.().supportsUndo) {
+      const undoBtn = el('button', {
+        cls: 'mf-rv-btn is-subtle mf-rv-undo',
+        text: '撤销上次评分',
+        attrs: { type: 'button', title: '撤销上一张卡片的 FSRS 评分' },
+      });
+      undoBtn.addEventListener('click', () => {
+        void this.undoLastCardReview();
+      });
+      progressChildren.push(undoBtn);
+    }
+    progressChildren.push(el('button', {
+      cls: 'mf-rv-close',
+      text: '✕',
+      attrs: { type: 'button', title: '关闭学习页' },
+    }));
     const head = el('div', { cls: 'mf-rv-header' }, [
       el('div', { cls: 'mf-rv-brand' }, [
         el('span', { cls: 'mf-rv-pill', text: 'MemoFlow' }),
         el('strong', { text: this.mode === 'cards' ? '卡片复习' : '开始学习' }),
       ]),
-      el('div', { cls: 'mf-rv-progress' }, [
-        el('span', { text: `${position} / ${total}` }),
-        el('button', {
-          cls: 'mf-rv-close',
-          text: '✕',
-          attrs: { type: 'button', title: '关闭学习页' },
-        }),
-      ]),
+      el('div', { cls: 'mf-rv-progress' }, progressChildren),
     ]);
     head.querySelector('.mf-rv-close')?.addEventListener('click', () => {
       this._closeSR();
       this.app.workspace.detachLeavesOfType(REVIEW_VIEW_TYPE);
     });
     panel.appendChild(head);
+  }
+
+  async undoLastCardReview() {
+    if (this.busy || !this._lastCardReview) {
+      return { ok: false, code: 'E_NOTHING_TO_UNDO' };
+    }
+    const last = this._lastCardReview;
+    this.busy = true;
+    try {
+      const scheduler = this._getCardScheduler();
+      let result = null;
+      if (typeof this.plugin?.undoCardReview === 'function') {
+        result = await this.plugin.undoCardReview(last.eventId, {
+          cardId: last.cardId,
+          filePath: last.filePath,
+        });
+      } else if (typeof scheduler?.undoReview === 'function') {
+        result = await scheduler.undoReview(last.eventId);
+      } else {
+        result = { ok: false, code: 'E_UNDO_UNAVAILABLE', message: '当前调度引擎不支持撤销。' };
+      }
+      if (result?.ok) {
+        this._lastCardReview = null;
+        if (typeof last.index === 'number' && last.index >= 0 && last.index < this.paths.length) {
+          this.index = last.index;
+        }
+        new Notice('已撤销上次卡片评分并恢复原状态。');
+        await this.render();
+      } else {
+        new Notice(result?.message || result?.reason || '无法撤销上次评分。', 6000);
+        this.busy = false;
+      }
+      return result;
+    } catch (error) {
+      console.error('[MemoFlow] card undo failed', error);
+      new Notice(`撤销卡片评分失败：${error.message || '未知错误'}`, 6000);
+      this.busy = false;
+      return { ok: false, code: 'E_UNDO_EXCEPTION', message: error.message };
+    }
   }
 
   _getCardScheduler() {
@@ -465,6 +516,14 @@ class MemoFlowReviewView extends ItemView {
         const result = typeof scheduler?.review === 'function'
           ? await scheduler.review(card.cardId, rating, { file, fm, dateIso: todayIso })
           : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, todayIso);
+        if (result?.ok && result?.event?.eventId) {
+          this._lastCardReview = {
+            eventId: result.event.eventId,
+            cardId: result.cardId || card.cardId,
+            filePath: file.path,
+            index: this.index,
+          };
+        }
         if (result?.isLeech) {
           new Notice('检测到顽固错题（Leech）：建议点「回溯父摘录重构」精简或拆卡。', 7000);
         }

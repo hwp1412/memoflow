@@ -31,10 +31,11 @@ function leafSpecForMode(openMode) {
 }
 
 class SourceOpener {
-  constructor({ app, plugin = null, registry = null, normalizePath = null } = {}) {
+  constructor({ app, plugin = null, registry = null, identityIndex = null, normalizePath = null } = {}) {
     this.app = app || plugin?.app || null;
     this.plugin = plugin || null;
     this.registry = registry || (plugin && typeof plugin._getSourceRegistry === 'function' ? plugin._getSourceRegistry() : null);
+    this.identityIndex = identityIndex || plugin?.identityIndex || null;
     this._normalizePath = normalizePath || null;
   }
 
@@ -79,6 +80,41 @@ class SourceOpener {
     }
     const wanted = sourceId.trim().toLowerCase();
     if (!wanted) return { found: null, diagnostics: [] };
+
+    const idx = this.identityIndex || this.plugin?.identityIndex || null;
+    if (idx) {
+      const dupPaths = idx.duplicates && typeof idx.duplicates.get === 'function'
+        ? idx.duplicates.get(wanted)
+        : null;
+      if (dupPaths && dupPaths.size > 1) {
+        const paths = Array.from(dupPaths);
+        return {
+          found: null,
+          ambiguous: true,
+          diagnostics: [{
+            code: 'DUPLICATE_SOURCE_ID',
+            field: 'mf_id',
+            value: sourceId,
+            paths,
+            message: `Multiple notes share mf_id "${sourceId}": ${paths.join(', ')}`,
+          }],
+        };
+      }
+      const indexedPath = typeof idx.getPath === 'function' ? idx.getPath(wanted) : null;
+      if (indexedPath) {
+        const indexedFile = this._getFileByPath(indexedPath);
+        if (indexedFile) {
+          const rows = this._getRows();
+          const normIndexed = this.normalizePath(indexedFile.path);
+          const matchedRow = rows.find(r => this.normalizePath((r?.tfile || r?.file)?.path) === normIndexed) || null;
+          const fm = this._getFrontmatter(indexedFile) || matchedRow?.fm || null;
+          return {
+            found: { file: indexedFile, fm, row: matchedRow },
+            diagnostics: [],
+          };
+        }
+      }
+    }
 
     const rows = this._getRows();
     const matches = [];
