@@ -606,3 +606,12 @@ body.mf-theme-paper-ink .mf-view {
 .mf-update-modal .mf-update-notes-label { color: var(--text-normal); font-weight: 600; margin-top: 12px; }
 .mf-update-modal .mf-update-notes { max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin-top: 6px; padding: 8px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-secondary); color: var(--text-normal); font-size: var(--font-ui-small); }
 .mf-update-modal .mf-update-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+
+/* Hide MemoFlow internal scheduling properties at the top of a note (markdown
+   leaves only; the sidebar file properties view is deliberately unaffected). */
+body.memoflow-hide-mf-properties .workspace-leaf-content[data-type="markdown"] .metadata-property[data-property-key^="mf_"] {
+  display: none;
+}
+body.memoflow-hide-mf-properties .workspace-leaf-content[data-type="markdown"] .metadata-container:not(:has(.metadata-property:not([data-property-key^="mf_"]))):not(:focus-within) {
+  display: none;
+}

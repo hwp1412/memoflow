@@ -336,6 +336,8 @@ const HL_CLOZE_SRC = '==((?:[^=]|=(?!=))+)==';
 const DEFAULT_SETTINGS = {
   // Legacy is the only mode users get without an explicit activation.
   mf_us1_mode: 'unified',
+  // Hide MemoFlow's internal scheduling properties at the top of note content.
+  hide_mf_properties_in_note: true,
   scheduling: {
     a_factor_min: 1.05,
     a_factor_max: 5.0,
@@ -1758,7 +1760,13 @@ class IncrementalReadingPlugin extends Plugin {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, this.pluginData.stripReservedKeys(rawData));
     for (const reservedKey of this.pluginData.reservedKeys) delete this.settings[reservedKey];
     for (const key of Object.keys(DEFAULT_SETTINGS)) {
-      this.settings[key] = Object.assign({}, DEFAULT_SETTINGS[key], this.settings[key] || {});
+      const defaultValue = DEFAULT_SETTINGS[key];
+      // Only nested objects merge recursively. Top-level scalar defaults (such as
+      // hide_mf_properties_in_note) must stay booleans/strings, not be converted
+      // into an object by Object.assign({}, true, ...).
+      if (defaultValue && typeof defaultValue === 'object' && !Array.isArray(defaultValue)) {
+        this.settings[key] = Object.assign({}, defaultValue, this.settings[key] || {});
+      }
     }
     // Retired settings from older data.json files are ignored (never crash):
     // external SR engine selector, knowledge-tree UI state, duration calibration.

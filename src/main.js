@@ -67,6 +67,7 @@ class MemoFlowPlugin extends BasePlugin {
       parseCardNoteWithDiagnostics: fsrs.parser.parseCardNoteWithDiagnostics,
     });
     this.applyUiTheme();
+    this.applyMfPropertyVisibility();
     this.addSettingTab(new MemoFlowSettingTab(this.app, this));
 
     this.registerView(VIEW_TYPE, leaf => new MemoFlowDashboardView(leaf, this));
@@ -501,6 +502,11 @@ class MemoFlowPlugin extends BasePlugin {
     return resolved;
   }
 
+  applyMfPropertyVisibility() {
+    if (typeof document === 'undefined' || !document.body) return;
+    document.body.classList.toggle('memoflow-hide-mf-properties', Boolean(this.settings.hide_mf_properties_in_note));
+  }
+
   _refreshExcerptViews() {
     if (typeof super._refreshExcerptViews === 'function') super._refreshExcerptViews();
   }
@@ -546,6 +552,9 @@ class MemoFlowPlugin extends BasePlugin {
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList?.remove?.('mf-theme-paper-ink');
       if (document.body.dataset) delete document.body.dataset.mfTheme;
+    }
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList?.remove?.('memoflow-hide-mf-properties');
     }
     this.app.workspace.detachLeavesOfType(REVIEW_VIEW_TYPE);
     this._closeReadingPopover?.();

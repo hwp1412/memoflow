@@ -224,6 +224,17 @@ class MemoFlowSettingTab extends PluginSettingTab {
       });
 
     new Setting(section)
+      .setName('隐藏笔记顶部的 mf_* 调度属性')
+      .setDesc('在笔记顶部隐藏 MemoFlow 内部调度字段，让正文直接顶格；不影响普通属性，侧边栏「文件属性」面板仍可随时查看。')
+      .addToggle(toggle => toggle
+        .setValue(this.plugin.settings.hide_mf_properties_in_note !== false)
+        .onChange(async value => {
+          this.plugin.settings.hide_mf_properties_in_note = value;
+          await save();
+          this.plugin.applyMfPropertyVisibility?.();
+        }));
+
+    new Setting(section)
       .setName('状态诊断（重复 ID 与孤儿进度）')
       .setDesc('扫描全 Vault 的重复 mf_id 冲突与失效子卡孤儿进度，支持自动备份 data.json 后清理。')
       .addButton(button => button
