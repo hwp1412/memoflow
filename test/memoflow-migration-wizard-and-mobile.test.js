@@ -128,7 +128,6 @@ test('mobile helpers and responsive CSS rules cover narrow screens and touch tar
 test('src/main.js wires MigrationWizard preview, backup, execute, and rollback round-trip', async () => {
   assert.equal(SRC_MAIN.includes("id: 'memoflow-migration-wizard'"), false);
   assert.match(SRC_MAIN, /async openMigrationWizard\(/);
-  assert.match(SETTINGS_SRC, /打开迁移向导/);
 
   const stubObsidian = {
     Plugin: class {},

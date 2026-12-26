@@ -177,7 +177,7 @@ test('settings tab renders UI theme switcher and applies selection immediately',
     const tab = new MemoFlowSettingTab({}, plugin);
     tab.display();
 
-    const themeSetting = createdSettings.find(s => s.name === '界面主题');
+    const themeSetting = createdSettings.find(s => s.name === '外观字体模式');
     assert.ok(themeSetting, 'UI theme setting should exist');
     const dd = themeSetting.dropdowns[0];
     assert.equal(dd.value, 'typora-github');

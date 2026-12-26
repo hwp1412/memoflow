@@ -302,15 +302,85 @@ test('Stage C reading bar and PDF bar render slim controls, mod-cta primary butt
     const primaryBtn = barNodes.find(el => el.classList?.contains?.('mf-rb-btn') && el.classList.contains('is-primary'));
     assert.ok(primaryBtn?.classList.contains('mod-cta'), 'primary reading bar button must carry mod-cta');
 
-    const pdfBar = plugin._buildPdfActionBar({}, { path: 'Sources/Book.md', basename: 'Book' }, { type: 'source', priority: 'bad' }, 3);
+    const pdfBar = plugin._buildPdfActionBar({}, { path: 'Sources/Book.md', basename: 'Book' }, { type: 'source', priority: 'bad' });
     const pdfNodes = collectNodes(pdfBar);
     const pdfPrimary = pdfNodes.find(el => el.classList?.contains?.('mf-pdf-btn') && el.classList.contains('is-primary'));
     assert.ok(pdfPrimary?.classList.contains('mod-cta'), 'primary PDF bar button must carry mod-cta');
     const pdfWarning = pdfNodes.find(el => el.classList?.contains?.('mf-rb-warning'));
     assert.equal(pdfWarning?.textContent, 'P 无效');
-    const pdfCount = pdfNodes.find(el => el.classList?.contains?.('mf-pdf-hl-count'));
-    assert.equal(pdfCount?.textContent, '高亮 3');
+    assert.equal(pdfNodes.some(el => el.classList?.contains?.('mf-pdf-hl-count')), false, 'highlight count badge removed');
   } finally {
     global.document = prevDoc;
   }
+});
+
+test('Stage C closure: settings tab has exactly 4 clean V1 sections and user guide covers 4 V1 steps', () => {
+  const headings = [];
+  const names = [];
+  class FakeEl {
+    empty() {}
+    createDiv() { return new FakeEl(); }
+    createEl(tag, opts = {}) {
+      if (tag === 'h3' && opts.text) headings.push(opts.text);
+      return new FakeEl();
+    }
+    toggleClass() {}
+  }
+  const settingHeadings = [];
+  const settingNames = [];
+  class FakeSetting {
+    constructor() { this.name = ''; this.isHeading = false; }
+    setName(name) { this.name = name; return this; }
+    setDesc() { return this; }
+    setHeading() { this.isHeading = true; settingHeadings.push(this.name); return this; }
+    addButton(fn) { fn({ setButtonText() { return this; }, setCta() { return this; }, setDisabled() { return this; }, onClick() { return this; } }); return this; }
+    addToggle(fn) { fn({ setValue() { return this; }, onChange() { return this; } }); return this; }
+    addDropdown(fn) { fn({ addOption() { return this; }, setValue() { return this; }, onChange() { return this; } }); return this; }
+    addExtraButton(fn) { fn({ setIcon() { return this; }, setTooltip() { return this; }, onClick() { return this; } }); return this; }
+    addText(fn) {
+      fn({ inputEl: new FakeEl(), setPlaceholder() { return this; }, setValue() { return this; }, onChange() { return this; } });
+      settingNames.push(this.name);
+      return this;
+    }
+  }
+  class FakeTab { constructor(app, plugin) { this.app = app; this.plugin = plugin; this.containerEl = new FakeEl(); } }
+  class FakeModal {
+    constructor() {
+      this.titleEl = { setText(t) { names.push(t); } };
+      this.contentEl = {
+        empty() {},
+        addClass() {},
+        createEl(tag, opts = {}) {
+          if (tag === 'h3' && opts.text) headings.push(opts.text);
+          return new FakeEl();
+        },
+      };
+    }
+  }
+
+  const { MemoFlowSettingTab } = loadWithObsidianMock(
+    path.join(ROOT, 'src', 'views', 'settings-tab.js'),
+    { PluginSettingTab: FakeTab, Setting: FakeSetting },
+  );
+  const tab = new MemoFlowSettingTab({}, { settings: {}, saveSettings() {} });
+  tab.display();
+  assert.deepEqual(settingHeadings, ['日常学习流', '内置 FSRS 卡片', '目录与自定义模板', '原生联动与诊断']);
+  assert.ok(settingNames.includes('目标留存率（desired_retention）'));
+  assert.ok(settingNames.includes('顽固错题阈值（leech_threshold）'));
+
+  const guideSource = fs.readFileSync(path.join(ROOT, 'src', 'views', 'user-guide-modal.js'), 'utf8');
+  assert.doesNotMatch(guideSource, /Spaced Repetition|EPUB|HTML|知识树|建源向导|[✨⚠️✅📖✂️🃏]/u);
+
+  const { MemoFlowUserGuideModal } = loadWithObsidianMock(
+    path.join(ROOT, 'src', 'views', 'user-guide-modal.js'),
+    { Modal: FakeModal },
+  );
+  const modal = new MemoFlowUserGuideModal({});
+  modal.onOpen();
+  assert.deepEqual(names, ['MemoFlow V1 使用指南']);
+  assert.equal(headings.length, 4);
+  assert.match(headings[0], /1 秒加入学习/);
+  assert.match(headings[1], /零阻力开跑/);
+  assert.match(headings[2], /原地加工与双链/);
+  assert.match(headings[3], /卡片键盘流与 Bases 管理/);
 });

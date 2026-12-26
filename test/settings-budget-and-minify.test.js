@@ -114,59 +114,52 @@ test('settings tab removes retired legacy scheduling knobs and personal-only lab
   ]) {
     assert.equal(SETTINGS_VIEW.includes(retired), false, `retired setting label still present: ${retired}`);
   }
-  assert.match(SETTINGS_VIEW, /每日学习时间预算（分钟）/);
-  assert.match(SETTINGS_VIEW, /自动过载（Mercy）/);
+  assert.match(SETTINGS_VIEW, /过载阈值/);
+  assert.match(SETTINGS_VIEW, /目标留存率（desired_retention）/);
+  assert.match(SETTINGS_VIEW, /顽固错题阈值（leech_threshold）/);
 });
 
-test('daily budget setting validates 1..1440 integers, syncs queueConfig and preserves legacy scheduling fields', async () => {
+test('V1 settings tab validates overload_threshold and FSRS retention/leech settings without touching legacy scheduling fields', async () => {
   const { MemoFlowSettingTab, createdSettings } = loadSettingsTabWithStub();
   let saves = 0;
   const plugin = {
     manifest: { version: '1.0.3' },
     settings: {
       scheduling: { progress_aware: true, extract_bump: 1.05 },
-      queue: { sidebar_enabled: true, default_tag_filter: '', sort_key: 'urgency', mix_cards: true },
-      inline_cards: { enabled: false, qa_regex: '', cloze_regex: '' },
-      spaced_repetition: { deck_tag: 'flashcards/incremental-reading', multiline_separator: '?' },
-      tree: { show_completed: false, warn_branch: true },
-      paths: { sources: 'S', extracts: 'E', cards: 'C', attachments: 'A', categories: 'Cat', dashboard: 'D.md', review_log: 'L.md' },
-      misc: { date_format: 'YYYY-MM-DD', extract_highlight_color: '#ffd166', debug: false, auto_overload: false, overload_threshold: 10 },
+      queue: { mix_cards: true, topic_item_ratio: '1:1' },
+      cards: { desired_retention: 0.9, leech_threshold: 8 },
+      paths: { sources: 'S', extracts: 'E', cards: 'C' },
+      templates: { source: '', extract: '', card: '' },
+      misc: { debug: false, overload_threshold: 10 },
     },
-    isSpacedRepetitionReady: () => true,
-    _mfUs1EffectiveMode: () => 'unified',
-    mfUs1ActivationDiagnostics: () => ({ authorized: true, activationBlockers: [] }),
     saveSettings: () => { saves += 1; },
   };
   const tab = new MemoFlowSettingTab({}, plugin);
   tab.display();
 
-  const budgetSetting = createdSettings.find(s => s.name === '每日学习时间预算（分钟）');
-  assert.ok(budgetSetting, 'daily budget setting must exist');
-  assert.equal(budgetSetting.textHandlers.length, 1);
-  const { handler, inputEl, api } = budgetSetting.textHandlers[0];
-  assert.equal(api.value, '30');
+  const overloadSetting = createdSettings.find(s => s.name === '过载阈值');
+  assert.ok(overloadSetting, 'overload threshold setting must exist');
+  const { handler, inputEl } = overloadSetting.textHandlers[0];
 
-  // Invalid inputs are rejected and do not save.
-  for (const bad of ['', '0', '-5', '12.5', '1441', 'abc']) {
+  for (const bad of ['', '0', '-5', '12.5', '1001', 'abc']) {
     handler(bad);
     assert.equal(inputEl.classes.has('is-invalid'), true, `expected invalid state for ${bad}`);
   }
   assert.equal(saves, 0);
-  assert.equal(plugin.settings.queueConfig, undefined);
 
-  // Valid integer saves to both queueConfig and queueBudgetMinutes without touching legacy settings.scheduling.
-  handler('45');
+  handler('25');
   assert.equal(inputEl.classes.has('is-invalid'), false);
   assert.equal(saves, 1);
-  assert.deepEqual(plugin.settings.queueConfig, { dailyBudgetMinutes: 45 });
-  assert.equal(plugin.settings.queueBudgetMinutes, 45);
+  assert.equal(plugin.settings.misc.overload_threshold, 25);
   assert.deepEqual(plugin.settings.scheduling, { progress_aware: true, extract_bump: 1.05 });
 
-  // Reset button restores 30 minutes.
-  assert.equal(budgetSetting.extraClickHandlers.length, 1);
-  await budgetSetting.extraClickHandlers[0]();
-  assert.deepEqual(plugin.settings.queueConfig, { dailyBudgetMinutes: 30 });
-  assert.equal(plugin.settings.queueBudgetMinutes, 30);
+  const retentionSetting = createdSettings.find(s => s.name === '目标留存率（desired_retention）');
+  assert.ok(retentionSetting, 'desired_retention setting must exist');
+  retentionSetting.textHandlers[0].handler('0.5');
+  assert.equal(retentionSetting.textHandlers[0].inputEl.classes.has('is-invalid'), true);
+  retentionSetting.textHandlers[0].handler('0.92');
+  assert.equal(retentionSetting.textHandlers[0].inputEl.classes.has('is-invalid'), false);
+  assert.equal(plugin.settings.cards.desired_retention, 0.92);
 });
 
 test('configured dailyBudgetMinutes controls both Unified queue selection and Mercy preview', () => {

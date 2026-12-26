@@ -25,13 +25,10 @@ function setup() {
   return { plugin, app };
 }
 
-test('the settings selector offers only MF-US-1 and keeps the update check', () => {
-  const display = SETTINGS_VIEW.slice(SETTINGS_VIEW.indexOf('display()'), SETTINGS_VIEW.indexOf('_about(root)'));
-  assert.match(display, /this\._schedulerMode\(containerEl\)/);
-  assert.match(display, /this\._updateCheck\(containerEl\)/);
-  const selector = SETTINGS_VIEW.slice(SETTINGS_VIEW.indexOf('_schedulerMode(root)'), SETTINGS_VIEW.indexOf('_updateCheck(root)'));
-  assert.match(selector, /MF-US-1（当前唯一算法）/);
-  assert.equal(/Legacy|Shadow/.test(selector), false, 'no legacy/shadow option in the product selector');
+test('the settings tab omits legacy/shadow/SR algorithm switchers', () => {
+  assert.equal(/Legacy|Shadow|Spaced Repetition/.test(SETTINGS_VIEW), false, 'no legacy/shadow/SR option in streamlined V1 settings');
+  assert.match(SETTINGS_VIEW, /内置 FSRS 卡片/);
+  assert.match(SETTINGS_VIEW, /原生联动与诊断/);
 });
 
 test('retired algorithms cannot be selected or resurrected', async () => {
