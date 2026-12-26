@@ -1237,32 +1237,40 @@ class MemoFlowPlugin extends BasePlugin {
       separator();
       add('打开 MemoFlow 总览', 'dashboard');
     } else {
-      if (session) {
-        add('评阅并下一项', 'grade', null, 'is-primary');
-        add('跳过（保留在队列）', 'skip');
-      } else {
-        add('开始今日学习', 'start-session', null, 'is-primary');
-      }
-      if (this.app.workspace.getActiveFile()?.extension === 'pdf') {
-        add('框选区域截图摘录', 'pdf-region-extract');
+      const isPdf = this.app.workspace.getActiveFile()?.extension === 'pdf';
+      if (isPdf) {
+        if (!session) add('开始今日学习', 'start-session', null, 'is-primary');
         add('剪贴摘录（平板兜底）', 'clipboard-extract');
         add('从 PDF 目录自动拆章', 'split-pdf-toc');
+        separator();
+        add('手动排期…', 'schedule');
+        add('延后 1 天', 'postpone', { days: 1 });
+        add('延后 3 天', 'postpone', { days: 3 });
+        add('延后 7 天', 'postpone', { days: 7 });
+        add('移出队列', 'dismiss');
+        add('仅标记完成', 'mark-done');
+        separator();
+        add('打开 MemoFlow 总览', 'dashboard');
       } else {
+        if (session) {
+          add('评阅并下一项', 'grade', null, 'is-primary');
+          add('跳过（保留在队列）', 'skip');
+        } else {
+          add('开始今日学习', 'start-session', null, 'is-primary');
+        }
         add('原地一键挖空制卡', 'quick-cloze');
         add('从当前摘录制卡', 'create-card');
+        separator();
+        add('设置优先级…', 'priority');
+        add('手动排期…', 'schedule');
+        add('延后 1 天', 'postpone', { days: 1 });
+        add('延后 3 天', 'postpone', { days: 3 });
+        add('延后 7 天', 'postpone', { days: 7 });
+        add('移出队列', 'dismiss');
+        add('仅标记完成', 'mark-done');
+        separator();
+        add('打开 MemoFlow 总览', 'dashboard');
       }
-      separator();
-      add('设置优先级…', 'priority');
-      add('手动排期…', 'schedule');
-      if (fm.type === 'source' && (fm.total_pages || fm.pdf_path || fm.pdf_vault_path)) {
-      }
-      add('延后 1 天', 'postpone', { days: 1 });
-      add('延后 3 天', 'postpone', { days: 3 });
-      add('延后 7 天', 'postpone', { days: 7 });
-      add('移出队列', 'dismiss');
-      add('仅标记完成', 'mark-done');
-      separator();
-      add('打开 MemoFlow 总览', 'dashboard');
     }
 
     document.body.appendChild(popover);

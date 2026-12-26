@@ -239,3 +239,86 @@ test('PDF textLayer selection cache persists across blur, appends [[<pdfPath>#pa
     delete require.cache[target];
   }
 });
+
+test('PDF reading bar overflow menu has zero duplicate outer actions or highlight entries', () => {
+  class StubPlugin {}
+  class StubItemView { constructor(leaf) { this.leaf = leaf; this.contentEl = {}; } }
+  const stub = {
+    Plugin: StubPlugin,
+    ItemView: StubItemView,
+    Modal: class {},
+    FuzzySuggestModal: class {},
+    PluginSettingTab: class {},
+    Setting: class {},
+    TFile: class {},
+    FileSystemAdapter: class {},
+    Menu: class {},
+    MarkdownView: class {},
+    Notice: class {},
+    parseYaml: () => ({}),
+    Platform: { isMobile: false, isDesktop: true, isMobileApp: false },
+  };
+  const target = path.join(ROOT, 'src', 'main.js');
+  const origLoad = Module._load;
+  delete require.cache[target];
+  Module._load = function load(request, parent, isMain) {
+    if (request === 'obsidian') return stub;
+    return origLoad.apply(this, arguments);
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  try {
+    const appended = [];
+    const makeEl = tag => {
+      const node = {
+        tagName: String(tag).toUpperCase(),
+        className: '',
+        textContent: '',
+        style: {},
+        children: [],
+        dataset: {},
+        setAttribute() {},
+        addEventListener() {},
+        appendChild(child) { node.children.push(child); return child; },
+      };
+      return node;
+    };
+    globalThis.document = {
+      createElement: makeEl,
+      body: { appendChild(child) { appended.push(child); return child; } },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    globalThis.window = { innerWidth: 1200, innerHeight: 800, setTimeout: () => 0, clearTimeout: () => {} };
+
+    const MemoFlowPlugin = require(target);
+    const plugin = Object.create(MemoFlowPlugin.prototype);
+    const srcFile = { path: 'Sources/Book.md', basename: 'Book', extension: 'md' };
+    const pdfFile = { path: 'PDFs/Book.pdf', basename: 'Book', extension: 'pdf' };
+    plugin.app = {
+      workspace: { getActiveFile: () => pdfFile },
+      metadataCache: { getFileCache: () => ({ frontmatter: { type: 'source', priority: 40 } }) },
+    };
+    plugin._closeReadingPopover = () => {};
+    plugin._sessionInfo = () => ({ index: 1, total: 3, type: 'source' });
+
+    plugin._openReadingPopover({ currentTarget: null }, srcFile);
+    assert.equal(appended.length, 1);
+    const labels = appended[0].children
+      .filter(child => child.tagName === 'BUTTON')
+      .map(child => child.textContent);
+
+    for (const forbidden of ['选区摘录', '框选', '高亮', '评阅并下一项', '跳过', '设置优先级']) {
+      assert.equal(labels.some(label => label.includes(forbidden)), false, `PDF popover should not duplicate or contain ${forbidden}: ${labels.join(', ')}`);
+    }
+    assert.ok(labels.includes('剪贴摘录（平板兜底）'));
+    assert.ok(labels.includes('从 PDF 目录自动拆章'));
+    assert.ok(labels.includes('延后 1 天'));
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    Module._load = origLoad;
+    delete require.cache[target];
+  }
+});
