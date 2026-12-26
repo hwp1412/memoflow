@@ -251,6 +251,19 @@
   font-size: 11px !important;
 }
 
+.mf-guide-modal .mf-guide-list {
+  margin: 4px 0 8px 18px;
+  padding-left: 16px;
+}
+
+.mf-guide-modal .mf-guide-list li {
+  margin-bottom: 3px;
+}
+
+.mf-guide-hotkey-btn {
+  margin-top: 12px;
+}
+
 .mf-cloze-tools {
   display: flex;
   flex-wrap: wrap;

@@ -18,7 +18,7 @@ test('manifest Help action opens the repository README', () => {
 test('in-app guide is exposed through MemoFlow guide modal and commands', () => {
   assert.match(srcMain, /openUserGuide\(\)\s*\{\s*new MemoFlowUserGuideModal\(this\.app\)\.open\(\);/);
   assert.match(userGuide, /class MemoFlowUserGuideModal extends Modal/);
-  assert.match(userGuide, /MemoFlow V1 使用指南/);
+  assert.match(userGuide, /MemoFlow 使用指南/);
 });
 
 test('core V1 vault paths have defaults and settings controls', () => {

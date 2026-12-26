@@ -404,10 +404,9 @@ test('Stage C closure: settings tab has 5 V1 sections (incl. About & maintenance
   );
   const modal = new MemoFlowUserGuideModal({});
   modal.onOpen();
-  assert.deepEqual(names, ['MemoFlow V1 使用指南']);
-  assert.equal(headings.length, 4);
-  assert.match(headings[0], /1 秒加入学习/);
-  assert.match(headings[1], /零阻力开跑/);
-  assert.match(headings[2], /原地加工与双链/);
-  assert.match(headings[3], /卡片键盘流与 Bases 管理/);
+  assert.deepEqual(names, ['MemoFlow 使用指南']);
+  assert.equal(headings.length, 3);
+  assert.match(headings[0], /完整工作流（4 步闭环）/);
+  assert.match(headings[1], /核心功能与极简顶栏图标速查/);
+  assert.match(headings[2], /快捷键速查与自定义入口/);
 });
