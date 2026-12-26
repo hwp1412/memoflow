@@ -70,6 +70,17 @@ function attachObsidianInterop(plugin, { obsidianModule = null, onExternalEditDi
   plugin.syncCardNoteProjection = async (file, { cardStates = null, todayIso = null, dryRun = false } = {}) => {
     if (!file) return { ok: false, written: false, code: 'E_FILE_REQUIRED' };
     const fm = plugin.app.metadataCache?.getFileCache?.(file)?.frontmatter || {};
+    if (fm?.mf_id && typeof plugin.identityIndex?.isDuplicateId === 'function' && plugin.identityIndex.isDuplicateId(fm.mf_id)) {
+      return {
+        ok: false,
+        written: false,
+        blocked: true,
+        code: 'E_DUPLICATE_MF_ID',
+        path: file.path,
+        noteId: String(fm.mf_id).trim().toLowerCase(),
+        paths: plugin.identityIndex.getDuplicatePaths(fm.mf_id),
+      };
+    }
     let states;
     if (Array.isArray(cardStates)) {
       states = cardStates;

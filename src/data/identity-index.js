@@ -160,6 +160,36 @@ class EntityIdentityIndex {
     this.duplicates.clear();
   }
 
+  _removePathFromDuplicates(normPath, exceptId = null) {
+    if (!normPath) return;
+    for (const [dupId, set] of Array.from(this.duplicates.entries())) {
+      if (exceptId && dupId === exceptId) continue;
+      if (!set.has(normPath)) continue;
+      set.delete(normPath);
+      if (set.size <= 1) {
+        const survivor = set.size === 1 ? Array.from(set)[0] : null;
+        this.duplicates.delete(dupId);
+        if (survivor) {
+          this.idToPath.set(dupId, survivor);
+          this.pathToId.set(survivor, dupId);
+          const prevMeta = this.metaById.get(dupId);
+          if (prevMeta) {
+            this.metaById.set(dupId, {
+              ...prevMeta,
+              path: survivor,
+              lastKnownPath: survivor,
+              orphanedAt: null,
+            });
+          }
+        }
+      } else if (this.idToPath.get(dupId) === normPath) {
+        const nextPrimary = Array.from(set)[0];
+        this.idToPath.set(dupId, nextPrimary);
+        this.pathToId.set(nextPrimary, dupId);
+      }
+    }
+  }
+
   register({ id, path, type = null, parentId = null, rootId = null, now = new Date().toISOString() } = {}) {
     const normId = normalizeUuid(id);
     if (!normId) {
@@ -170,8 +200,17 @@ class EntityIdentityIndex {
       return { ok: false, code: 'E_PATH_INVALID', id: normId, path: path ?? null };
     }
 
+    this._removePathFromDuplicates(normPath, normId);
+
     const existingPathForId = this.idToPath.get(normId);
     if (existingPathForId && existingPathForId !== normPath) {
+      const existingIdForPath = this.pathToId.get(normPath);
+      if (existingIdForPath && existingIdForPath !== normId) {
+        this.pathToId.delete(normPath);
+        if (this.idToPath.get(existingIdForPath) === normPath) {
+          this.idToPath.delete(existingIdForPath);
+        }
+      }
       let set = this.duplicates.get(normId);
       if (!set) {
         set = new Set([existingPathForId]);
@@ -184,6 +223,7 @@ class EntityIdentityIndex {
         id: normId,
         existingPath: existingPathForId,
         path: normPath,
+        paths: Array.from(set).sort(),
       };
     }
 
@@ -221,6 +261,7 @@ class EntityIdentityIndex {
     const rawId = fm && typeof fm.mf_id === 'string' ? fm.mf_id : null;
     const normId = normalizeUuid(rawId);
     if (!normId) {
+      this._removePathFromDuplicates(normPath);
       const oldId = this.pathToId.get(normPath);
       if (oldId) {
         this.pathToId.delete(normPath);
@@ -285,6 +326,42 @@ class EntityIdentityIndex {
     return Boolean(normPath && this.pathToId.has(normPath));
   }
 
+  isDuplicateId(id) {
+    const normId = normalizeUuid(id);
+    if (!normId) return false;
+    const set = this.duplicates.get(normId);
+    return Boolean(set && set.size > 1);
+  }
+
+  getDuplicatePaths(id) {
+    const normId = normalizeUuid(id);
+    if (!normId) return [];
+    const set = this.duplicates.get(normId);
+    return set && set.size > 1 ? Array.from(set).sort() : [];
+  }
+
+  getDuplicateForPath(filePath) {
+    const normPath = this.normalizePath(filePath);
+    if (!normPath) return null;
+    for (const [dupId, set] of this.duplicates.entries()) {
+      if (set.size > 1 && set.has(normPath)) {
+        return { id: dupId, paths: Array.from(set).sort() };
+      }
+    }
+    return null;
+  }
+
+  listDuplicates() {
+    const result = [];
+    for (const [dupId, set] of this.duplicates.entries()) {
+      if (set.size > 1) {
+        result.push({ id: dupId, paths: Array.from(set).sort() });
+      }
+    }
+    result.sort((a, b) => a.id.localeCompare(b.id));
+    return result;
+  }
+
   handleRename(oldPath, newPath, { fsrsStore = null, now = new Date().toISOString() } = {}) {
     const normOld = this.normalizePath(oldPath);
     const normNew = this.normalizePath(newPath);
@@ -293,15 +370,23 @@ class EntityIdentityIndex {
     }
 
     const id = this.pathToId.get(normOld) || null;
+    let renamedSecondaryDup = false;
+    if (normOld !== normNew) {
+      for (const [dupId, dupSet] of this.duplicates.entries()) {
+        if (dupSet.has(normOld)) {
+          dupSet.delete(normOld);
+          dupSet.add(normNew);
+          if (dupId !== id) renamedSecondaryDup = true;
+        }
+      }
+    }
     if (id) {
       this.pathToId.delete(normOld);
       this.pathToId.set(normNew, id);
       this.idToPath.set(id, normNew);
       const dupSet = this.duplicates.get(id);
-      if (dupSet) {
-        dupSet.delete(normOld);
-        dupSet.add(normNew);
-        if (dupSet.size <= 1) this.duplicates.delete(id);
+      if (dupSet && dupSet.size <= 1) {
+        this.duplicates.delete(id);
       }
       const prev = this.metaById.get(id) || { id, type: null, parentId: null, rootId: null };
       this.metaById.set(id, {
@@ -349,7 +434,7 @@ class EntityIdentityIndex {
     }
 
     return {
-      renamed: Boolean(id || remappedLegacyKeys > 0),
+      renamed: Boolean(id || renamedSecondaryDup || remappedLegacyKeys > 0),
       id,
       oldPath: normOld,
       newPath: normNew,
@@ -358,10 +443,48 @@ class EntityIdentityIndex {
     };
   }
 
-  handleDelete(filePath, { fsrsStore = null, now = new Date().toISOString() } = {}) {
+  handleDelete(filePath, { fsrsStore = null, now = new Date().toISOString(), promoteDuplicateSurvivor = false } = {}) {
     const normPath = this.normalizePath(filePath);
     if (!normPath) {
       return { deleted: false, id: null, path: normPath, orphanedAt: now, markedStoreKeys: [] };
+    }
+
+    const dupInfo = this.getDuplicateForPath(normPath);
+    if (dupInfo) {
+      const dupId = dupInfo.id;
+      const isPrimary = this.idToPath.get(dupId) === normPath;
+      if (!isPrimary || promoteDuplicateSurvivor === true) {
+        if (this.pathToId.get(normPath) === dupId) {
+          this.pathToId.delete(normPath);
+        }
+        this._removePathFromDuplicates(normPath);
+        const markedStoreKeys = [];
+        if (fsrsStore && typeof fsrsStore === 'object') {
+          for (const [cardId, state] of Object.entries(fsrsStore)) {
+            if (!state || typeof state !== 'object') continue;
+            const parsed = parseCardUid(cardId);
+            if (parsed && parsed.kind === 'legacy' && parsed.normalizedPath === normPath) {
+              state.orphanedAt = now;
+              markedStoreKeys.push(cardId);
+            }
+          }
+        }
+        return {
+          deleted: true,
+          id: dupId,
+          path: normPath,
+          orphanedAt: now,
+          markedStoreKeys,
+          resolvedDuplicate: !this.duplicates.has(dupId),
+        };
+      }
+      // Primary path deleted without promoteDuplicateSurvivor: remove from dupSet
+      // and fall through so the primary-delete orphan contract stays preserved.
+      const dupSet = this.duplicates.get(dupId);
+      if (dupSet) {
+        dupSet.delete(normPath);
+        if (dupSet.size <= 1) this.duplicates.delete(dupId);
+      }
     }
 
     const id = this.pathToId.get(normPath) || null;
@@ -369,11 +492,6 @@ class EntityIdentityIndex {
       this.pathToId.delete(normPath);
       if (this.idToPath.get(id) === normPath) {
         this.idToPath.delete(id);
-      }
-      const dupSet = this.duplicates.get(id);
-      if (dupSet) {
-        dupSet.delete(normPath);
-        if (dupSet.size <= 1) this.duplicates.delete(id);
       }
       const prev = this.metaById.get(id) || { id, type: null, parentId: null, rootId: null };
       this.metaById.set(id, {
@@ -424,7 +542,15 @@ class EntityIdentityIndex {
     return result;
   }
 
-  findOrphanedStoreKeys(fsrsStore, { activePaths = null, activeIds = null, minAgeMs = 0, nowMs = Date.now() } = {}) {
+  findOrphanedStoreKeys(fsrsStore, {
+    activePaths = null,
+    activeIds = null,
+    activeCardUids = null,
+    protectedIds = null,
+    protectedPaths = null,
+    minAgeMs = 0,
+    nowMs = Date.now(),
+  } = {}) {
     const store = fsrsStore && typeof fsrsStore === 'object' ? fsrsStore : {};
     const normActivePaths = activePaths
       ? new Set(Array.from(activePaths, p => this.normalizePath(p)).filter(Boolean))
@@ -432,6 +558,15 @@ class EntityIdentityIndex {
     const normActiveIds = activeIds
       ? new Set(Array.from(activeIds, id => normalizeUuid(id)).filter(Boolean))
       : null;
+    const normActiveCardUids = activeCardUids != null
+      ? new Set(Array.from(activeCardUids, key => normalizeStoreCardKey(key, this._normalizePathFn)).filter(Boolean))
+      : null;
+    const normProtectedIds = protectedIds
+      ? new Set(Array.from(protectedIds, id => normalizeUuid(id)).filter(Boolean))
+      : new Set();
+    const normProtectedPaths = protectedPaths
+      ? new Set(Array.from(protectedPaths, p => this.normalizePath(p)).filter(Boolean))
+      : new Set();
 
     const orphanedKeys = [];
     const activeKeys = [];
@@ -440,28 +575,53 @@ class EntityIdentityIndex {
     for (const [cardId, state] of Object.entries(store)) {
       const parsed = parseCardUid(cardId);
       let isOrphan = false;
+      let reason = null;
       let orphanedAt = state && typeof state === 'object' && typeof state.orphanedAt === 'string'
         ? state.orphanedAt
         : null;
 
       if (parsed && parsed.kind === 'stable') {
+        if (normProtectedIds.has(parsed.noteMfId) || this.isDuplicateId(parsed.noteMfId)) {
+          activeKeys.push(cardId);
+          continue;
+        }
         const meta = this.metaById.get(parsed.noteMfId);
-        if (meta && meta.orphanedAt) {
+        const noteLive = (normActiveIds ? normActiveIds.has(parsed.noteMfId) : false)
+          || this.idToPath.has(parsed.noteMfId);
+        if (meta && meta.orphanedAt && !noteLive) {
           isOrphan = true;
+          reason = 'missing-note';
           orphanedAt = orphanedAt || meta.orphanedAt;
-        } else if (normActiveIds && !normActiveIds.has(parsed.noteMfId) && !this.idToPath.has(parsed.noteMfId)) {
+        } else if (normActiveIds && !noteLive) {
           isOrphan = true;
-        } else if (orphanedAt && !this.idToPath.has(parsed.noteMfId)) {
+          reason = 'missing-note';
+        } else if (orphanedAt && !noteLive) {
           isOrphan = true;
+          reason = 'orphaned-marker';
+        } else if (normActiveCardUids && !normActiveCardUids.has(`${parsed.noteMfId}::${parsed.subCardId}`)) {
+          isOrphan = true;
+          reason = 'deleted-subcard';
         }
       } else if (parsed && parsed.kind === 'legacy') {
-        if (normActivePaths && !normActivePaths.has(parsed.normalizedPath)) {
+        const normLegacyPath = this.normalizePath(parsed.filePath);
+        if (normProtectedPaths.has(normLegacyPath)) {
+          activeKeys.push(cardId);
+          continue;
+        }
+        const pathLive = normActivePaths ? normActivePaths.has(normLegacyPath) : false;
+        if (normActivePaths && !pathLive) {
           isOrphan = true;
-        } else if (orphanedAt) {
+          reason = 'missing-note';
+        } else if (orphanedAt && (!normActivePaths || !pathLive)) {
           isOrphan = true;
+          reason = 'orphaned-marker';
+        } else if (normActiveCardUids && !normActiveCardUids.has(`${normLegacyPath}#${parsed.key}`)) {
+          isOrphan = true;
+          reason = 'deleted-subcard';
         }
       } else if (orphanedAt) {
         isOrphan = true;
+        reason = 'orphaned-marker';
       }
 
       if (isOrphan && minAgeMs > 0) {
@@ -477,8 +637,22 @@ class EntityIdentityIndex {
           cardId,
           kind: parsed ? parsed.kind : 'unknown',
           noteMfId: parsed && parsed.kind === 'stable' ? parsed.noteMfId : null,
-          filePath: parsed && parsed.kind === 'legacy' ? parsed.normalizedPath : null,
+          subCardId: parsed ? (parsed.kind === 'stable' ? parsed.subCardId : parsed.key) : null,
+          filePath: parsed && parsed.kind === 'legacy'
+            ? this.normalizePath(parsed.filePath)
+            : (parsed && parsed.kind === 'stable'
+              ? (this.getPath(parsed.noteMfId) || this.metaById.get(parsed.noteMfId)?.lastKnownPath || null)
+              : null),
+          reason: reason || 'orphaned-marker',
           orphanedAt,
+          stateSummary: state && typeof state === 'object'
+            ? {
+              state: state.state || 'new',
+              reps: Number(state.reps) || 0,
+              lapses: Number(state.lapses) || 0,
+              due: state.due || null,
+            }
+            : null,
         });
       } else {
         activeKeys.push(cardId);
@@ -491,13 +665,24 @@ class EntityIdentityIndex {
   cleanupOrphanedStoreEntries(fsrsStore, {
     activePaths = null,
     activeIds = null,
+    activeCardUids = null,
+    protectedIds = null,
+    protectedPaths = null,
     dryRun = false,
     minAgeMs = 0,
     nowMs = Date.now(),
     mutate = false,
   } = {}) {
     const store = fsrsStore && typeof fsrsStore === 'object' ? fsrsStore : {};
-    const scan = this.findOrphanedStoreKeys(store, { activePaths, activeIds, minAgeMs, nowMs });
+    const scan = this.findOrphanedStoreKeys(store, {
+      activePaths,
+      activeIds,
+      activeCardUids,
+      protectedIds,
+      protectedPaths,
+      minAgeMs,
+      nowMs,
+    });
     const removedEntries = {};
     const nextStore = mutate ? store : { ...store };
 
@@ -552,22 +737,118 @@ class EntityIdentityIndex {
   }
 }
 
-function createIdentityIndexBridge({ app, plugin, index = new EntityIdentityIndex() } = {}) {
-  function syncFromRows(rowsInput = null) {
-    const rows = Array.isArray(rowsInput)
-      ? rowsInput
-      : (plugin && typeof plugin.getIRRows === 'function' ? plugin.getIRRows() : []);
+function normalizeStoreCardKey(cardId, customNormalizer = null) {
+  const parsed = parseCardUid(cardId);
+  if (!parsed) return String(cardId || '');
+  if (parsed.kind === 'stable') return `${parsed.noteMfId}::${parsed.subCardId}`;
+  return `${normalizeVaultPath(parsed.filePath, customNormalizer)}#${parsed.key}`;
+}
+
+async function backupPluginDataJson(plugin, { reason = 'orphan-cleanup', now = new Date() } = {}) {
+  const configDir = plugin?.app?.vault?.configDir || '.obsidian';
+  const pluginId = plugin?.manifest?.id || 'memoflow';
+  const dataPath = `${configDir}/plugins/${pluginId}/data.json`;
+  const backupDir = `${configDir}/plugins/${pluginId}/data-backups`;
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const backupPath = `${backupDir}/data-backup-${stamp}.json`;
+  const adapter = plugin?.app?.vault?.adapter;
+  if (!adapter || typeof adapter.write !== 'function') {
+    return { ok: false, code: 'E_ADAPTER_UNAVAILABLE', backupPath: null };
+  }
+
+  let rawContent = null;
+  if (typeof adapter.read === 'function') {
+    try {
+      const existing = await adapter.read(dataPath);
+      if (typeof existing === 'string' && existing.trim().length > 0) {
+        rawContent = existing;
+      }
+    } catch {
+      // Fall back to loadData / plugin.settings when data.json is not readable via adapter.
+    }
+  }
+  if (rawContent == null) {
+    try {
+      const loaded = typeof plugin?.loadData === 'function' ? await plugin.loadData() : null;
+      rawContent = JSON.stringify(loaded ?? plugin?.settings ?? {}, null, 2);
+    } catch (error) {
+      return { ok: false, code: 'E_BACKUP_READ_FAILED', error: error?.message || String(error), backupPath: null };
+    }
+  }
+
+  try {
+    if (typeof adapter.mkdir === 'function') {
+      try { await adapter.mkdir(backupDir); } catch { /* directory may already exist */ }
+    }
+    await adapter.write(backupPath, rawContent);
+    return { ok: true, backupPath, reason, bytes: rawContent.length };
+  } catch (error) {
+    return { ok: false, code: 'E_BACKUP_WRITE_FAILED', error: error?.message || String(error), backupPath: null };
+  }
+}
+
+function createIdentityIndexBridge({
+  app,
+  plugin,
+  index = new EntityIdentityIndex(),
+  parseCardNoteWithDiagnostics = null,
+} = {}) {
+  const getApp = () => app || plugin?.app || null;
+
+  function resolveCardParser() {
+    if (typeof parseCardNoteWithDiagnostics === 'function') return parseCardNoteWithDiagnostics;
+    try {
+      const parserMod = require('../fsrs/card-parser.js');
+      return typeof parserMod?.parseCardNoteWithDiagnostics === 'function'
+        ? parserMod.parseCardNoteWithDiagnostics
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function listVaultMarkdownEntries() {
+    const activeApp = getApp();
+    if (typeof activeApp?.vault?.getMarkdownFiles === 'function') {
+      const files = activeApp.vault.getMarkdownFiles();
+      const entries = [];
+      for (const file of files) {
+        if (!file || typeof file.path !== 'string') continue;
+        const fm = activeApp.metadataCache?.getFileCache?.(file)?.frontmatter || {};
+        entries.push({ file, path: file.path, frontmatter: fm });
+      }
+      return { source: 'vault', entries };
+    }
+    const rows = plugin && typeof plugin.getIRRows === 'function' ? plugin.getIRRows() : [];
     const entries = [];
     for (const row of rows) {
       if (!row || !row.tfile || typeof row.tfile.path !== 'string') continue;
-      entries.push({ path: row.tfile.path, frontmatter: row.fm || {} });
+      entries.push({ file: row.tfile, path: row.tfile.path, frontmatter: row.fm || {} });
     }
-    return index.rebuild(entries);
+    return { source: 'rows-fallback', entries };
+  }
+
+  function syncFromVault() {
+    const { source, entries } = listVaultMarkdownEntries();
+    const res = index.rebuild(entries.map(item => ({ path: item.path, frontmatter: item.frontmatter })));
+    return { ...res, source, totalMarkdownFiles: entries.length };
+  }
+
+  function syncFromRows(rowsInput = null) {
+    if (Array.isArray(rowsInput)) {
+      const entries = [];
+      for (const row of rowsInput) {
+        if (!row || !row.tfile || typeof row.tfile.path !== 'string') continue;
+        entries.push({ path: row.tfile.path, frontmatter: row.fm || {} });
+      }
+      return index.rebuild(entries);
+    }
+    return syncFromVault();
   }
 
   function onMetadataChanged(file) {
     if (!file || typeof file.path !== 'string') return null;
-    const fm = app?.metadataCache?.getFileCache?.(file)?.frontmatter || null;
+    const fm = getApp()?.metadataCache?.getFileCache?.(file)?.frontmatter || null;
     return index.upsertFromFrontmatter(file.path, fm);
   }
 
@@ -584,44 +865,241 @@ function createIdentityIndexBridge({ app, plugin, index = new EntityIdentityInde
   function onDelete(file) {
     if (!file || typeof file.path !== 'string') return null;
     const store = plugin?.settings?.fsrs_store || null;
-    const res = index.handleDelete(file.path, { fsrsStore: store });
+    const dupInfo = index.getDuplicateForPath(file.path);
+    const normDeleted = index.normalizePath(file.path);
+    const activeApp = getApp();
+    const hasLiveSurvivor = Boolean(
+      dupInfo
+      && typeof activeApp?.vault?.getAbstractFileByPath === 'function'
+      && dupInfo.paths.some(p => p !== normDeleted && Boolean(activeApp.vault.getAbstractFileByPath(p)))
+    );
+    const res = index.handleDelete(file.path, {
+      fsrsStore: store,
+      promoteDuplicateSurvivor: hasLiveSurvivor,
+    });
     if (res.markedStoreKeys.length > 0 && typeof plugin?.saveSettings === 'function') {
       Promise.resolve(plugin.saveSettings()).catch(() => {});
     }
     return res;
   }
 
-  async function cleanupOrphanedCardStates({ dryRun = false, minAgeMs = 0 } = {}) {
-    const rows = plugin && typeof plugin.getIRRows === 'function' ? plugin.getIRRows() : [];
-    const activePaths = [];
-    const activeIds = [];
-    for (const row of rows) {
-      if (!row || !row.tfile || typeof row.tfile.path !== 'string') continue;
-      activePaths.push(row.tfile.path);
-      if (row.fm && isValidUuid(row.fm.mf_id)) activeIds.push(row.fm.mf_id.toLowerCase());
+  function separatorOptions(frontmatter = null) {
+    const sep = plugin?.settings?.spaced_repetition || {};
+    const opts = {
+      singleLineCardSeparator: sep.singleLineCardSeparator || '::',
+      singleLineReversedCardSeparator: sep.singleLineReversedCardSeparator || ':::',
+      multilineCardSeparator: sep.multilineCardSeparator || '?',
+      multilineReversedCardSeparator: sep.multilineReversedCardSeparator || '??',
+    };
+    if (frontmatter) opts.frontmatter = frontmatter;
+    return opts;
+  }
+
+  async function scanVaultStateForOrphans({ minAgeMs = 0, nowMs = Date.now() } = {}) {
+    const { source: scanSource, entries } = listVaultMarkdownEntries();
+    index.rebuild(entries.map(item => ({ path: item.path, frontmatter: item.frontmatter })));
+
+    const activePaths = new Set();
+    const activeIds = new Set();
+    for (const entry of entries) {
+      const normPath = index.normalizePath(entry.path);
+      if (normPath) activePaths.add(normPath);
+      const entryId = normalizeUuid(entry.frontmatter?.mf_id);
+      if (entryId) activeIds.add(entryId);
     }
-    const currentStore = plugin?.settings?.fsrs_store || {};
-    const result = index.cleanupOrphanedStoreEntries(currentStore, {
+
+    const currentStore = plugin?.settings?.fsrs_store && typeof plugin.settings.fsrs_store === 'object'
+      ? plugin.settings.fsrs_store
+      : {};
+    const storeKeys = Object.keys(currentStore);
+
+    const referencedNoteIds = new Set();
+    const referencedLegacyPaths = new Set();
+    for (const key of storeKeys) {
+      const parsed = parseCardUid(key);
+      if (!parsed) continue;
+      if (parsed.kind === 'stable') referencedNoteIds.add(parsed.noteMfId);
+      else if (parsed.kind === 'legacy') referencedLegacyPaths.add(index.normalizePath(parsed.filePath));
+    }
+
+    const duplicates = index.listDuplicates();
+    const protectedIds = new Set(duplicates.map(item => item.id));
+    const protectedPaths = new Set();
+    const skippedNotes = [];
+
+    const activeApp = getApp();
+    const readContent = typeof activeApp?.vault?.cachedRead === 'function'
+      ? file => activeApp.vault.cachedRead(file)
+      : (typeof activeApp?.vault?.read === 'function' ? file => activeApp.vault.read(file) : null);
+    const parseNote = resolveCardParser();
+
+    let activeCardUids = null;
+    if (readContent && parseNote) {
+      activeCardUids = new Set();
+      for (const entry of entries) {
+        const normPath = index.normalizePath(entry.path);
+        const entryMfId = normalizeUuid(entry.frontmatter?.mf_id);
+        const isReferenced = (entryMfId && referencedNoteIds.has(entryMfId))
+          || (normPath && referencedLegacyPaths.has(normPath));
+        if (!isReferenced) continue;
+        if (entryMfId && protectedIds.has(entryMfId)) continue;
+
+        let content;
+        try {
+          content = String((await readContent(entry.file)) ?? '');
+        } catch (error) {
+          if (entryMfId) protectedIds.add(entryMfId);
+          if (normPath) protectedPaths.add(normPath);
+          skippedNotes.push({
+            path: normPath,
+            noteMfId: entryMfId,
+            code: 'E_READ_FAILED',
+            message: error?.message || String(error),
+          });
+          continue;
+        }
+
+        let parsed;
+        try {
+          parsed = parseNote(content, separatorOptions(entry.frontmatter));
+        } catch (error) {
+          if (entryMfId) protectedIds.add(entryMfId);
+          if (normPath) protectedPaths.add(normPath);
+          skippedNotes.push({
+            path: normPath,
+            noteMfId: entryMfId,
+            code: 'E_PARSE_ERROR',
+            message: error?.message || String(error),
+          });
+          continue;
+        }
+
+        const hasErrorDiag = Array.isArray(parsed?.diagnostics) && parsed.diagnostics.some(d => d.severity === 'error');
+        const cards = Array.isArray(parsed?.cards) ? parsed.cards : [];
+        if (cards.length === 0 && hasErrorDiag) {
+          if (entryMfId) protectedIds.add(entryMfId);
+          if (normPath) protectedPaths.add(normPath);
+          skippedNotes.push({
+            path: normPath,
+            noteMfId: entryMfId,
+            code: 'E_PARSE_ERROR',
+            message: parsed.diagnostics.find(d => d.severity === 'error')?.message || '卡片解析失败，已跳过清理以保护数据。',
+          });
+          continue;
+        }
+
+        for (const subCard of cards) {
+          if (subCard?.key) activeCardUids.add(`${normPath}#${subCard.key}`);
+          if (subCard?.subCardId) activeCardUids.add(`${normPath}#${subCard.subCardId}`);
+          if (entryMfId) {
+            if (subCard?.subCardId) activeCardUids.add(`${entryMfId}::${subCard.subCardId}`);
+            if (subCard?.key) activeCardUids.add(`${entryMfId}::${subCard.key}`);
+          }
+        }
+      }
+    }
+
+    const orphans = index.findOrphanedStoreKeys(currentStore, {
       activePaths,
       activeIds,
+      activeCardUids,
+      protectedIds,
+      protectedPaths,
+      minAgeMs,
+      nowMs,
+    });
+
+    return {
+      scanSource,
+      totalMarkdownFiles: entries.length,
+      indexedEntities: index.size,
+      totalStoreKeys: storeKeys.length,
+      duplicates,
+      orphans,
+      activePaths,
+      activeIds,
+      activeCardUids,
+      protectedIds: Array.from(protectedIds),
+      protectedPaths: Array.from(protectedPaths),
+      skippedNotes,
+    };
+  }
+
+  async function cleanupOrphanedCardStates({
+    dryRun = false,
+    minAgeMs = 0,
+    nowMs = Date.now(),
+    requireBackup = false,
+    skipBackup = false,
+  } = {}) {
+    const scan = await scanVaultStateForOrphans({ minAgeMs, nowMs });
+    const currentStore = plugin?.settings?.fsrs_store || {};
+    const result = index.cleanupOrphanedStoreEntries(currentStore, {
+      activePaths: scan.activePaths,
+      activeIds: scan.activeIds,
+      activeCardUids: scan.activeCardUids,
+      protectedIds: scan.protectedIds,
+      protectedPaths: scan.protectedPaths,
       dryRun,
       minAgeMs,
+      nowMs,
     });
+
     if (!dryRun && result.removedCount > 0 && plugin && plugin.settings) {
+      let backup = null;
+      if (!skipBackup) {
+        backup = await backupPluginDataJson(plugin, { reason: 'orphan-cleanup' });
+        if (!backup.ok && (requireBackup || backup.code !== 'E_ADAPTER_UNAVAILABLE')) {
+          return {
+            ...result,
+            ok: false,
+            aborted: true,
+            code: 'E_BACKUP_FAILED',
+            error: backup.error || backup.code,
+            removedCount: 0,
+            store: currentStore,
+            backupPath: null,
+            scanSource: scan.scanSource,
+            skippedNotes: scan.skippedNotes,
+          };
+        }
+      }
       plugin.settings.fsrs_store = result.store;
+      const activeScheduler = typeof plugin.getActiveCardScheduler === 'function'
+        ? plugin.getActiveCardScheduler()
+        : null;
+      if (typeof activeScheduler?.invalidateCache === 'function') {
+        activeScheduler.invalidateCache();
+      }
       if (typeof plugin.saveSettings === 'function') {
         await plugin.saveSettings();
       }
+      return {
+        ...result,
+        ok: true,
+        backupPath: backup?.backupPath || null,
+        scanSource: scan.scanSource,
+        skippedNotes: scan.skippedNotes,
+      };
     }
-    return result;
+
+    return {
+      ...result,
+      ok: true,
+      backupPath: null,
+      scanSource: scan.scanSource,
+      skippedNotes: scan.skippedNotes,
+    };
   }
 
   return {
     index,
+    syncFromVault,
     syncFromRows,
     onMetadataChanged,
     onRename,
     onDelete,
+    diagnoseVaultState: scanVaultStateForOrphans,
     cleanupOrphanedCardStates,
   };
 }
@@ -633,6 +1111,7 @@ module.exports = {
   HEX_ANCHOR_RE,
   STABLE_CARD_UID_RE,
   normalizeVaultPath,
+  normalizeStoreCardKey,
   isValidUuid,
   isUuidV4,
   normalizeUuid,
@@ -641,6 +1120,7 @@ module.exports = {
   formatCardUid,
   parseCardUid,
   isStableCardUid,
+  backupPluginDataJson,
   EntityIdentityIndex,
   createIdentityIndexBridge,
 };

@@ -15,16 +15,14 @@ test('manifest Help action opens the repository README', () => {
   assert.equal(manifest.helpUrl, 'https://github.com/hwp1412/memoflow#readme');
 });
 
-test('in-app guide is exposed through MemoFlow guide modal, views, and settings', () => {
+test('in-app guide is exposed through MemoFlow guide modal and commands', () => {
   assert.match(srcMain, /openUserGuide\(\)\s*\{\s*new MemoFlowUserGuideModal\(this\.app\)\.open\(\);/);
-  assert.match(settingsTab, /setButtonText\('打开使用指南'\)/);
   assert.match(userGuide, /class MemoFlowUserGuideModal extends Modal/);
+  assert.match(userGuide, /MemoFlow V1 使用指南/);
 });
 
-test('every plugin-managed path has a default and a settings control', () => {
-  for (const key of [
-    'sources', 'extracts', 'cards', 'attachments', 'categories', 'dashboard', 'review_log',
-  ]) {
+test('core V1 vault paths have defaults and settings controls', () => {
+  for (const key of ['sources', 'extracts', 'cards']) {
     assert.match(source, new RegExp(`\\b${key}: ['\"]`), `missing default for ${key}`);
     assert.match(settingsTab, new RegExp(`\\['${key}',`), `missing settings control for ${key}`);
   }

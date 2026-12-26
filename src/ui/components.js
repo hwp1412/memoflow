@@ -60,6 +60,7 @@ function button({
   className = '',
 } = {}) {
   const classes = ['mf-btn', `mf-btn-${variant}`];
+  if (variant === 'primary') classes.push('mod-cta');
   if (iconOnly) classes.push('mf-icon-btn');
   if (className) classes.push(className);
   const node = el('button', {
@@ -72,45 +73,6 @@ function button({
   if (label) node.appendChild(el('span', { cls: 'mf-btn-label', text: label }));
   if (onClick) node.addEventListener('click', onClick);
   return node;
-}
-
-function ring(value, { size = 132, stroke = 9, label = '今日进度' } = {}) {
-  const pct = Math.max(0, Math.min(1, Number(value) || 0));
-  const radius = (size - stroke) / 2;
-  const circumference = 2 * Math.PI * radius;
-  const wrap = el('div', {
-    cls: 'mf-ring',
-    style: { width: `${size}px`, height: `${size}px` },
-    attrs: { role: 'img', 'aria-label': `${label} ${Math.round(pct * 100)}%` },
-  });
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('class', 'mf-ring-svg');
-  const track = document.createElementNS(SVG_NS, 'circle');
-  track.setAttribute('cx', String(size / 2));
-  track.setAttribute('cy', String(size / 2));
-  track.setAttribute('r', String(radius));
-  track.setAttribute('class', 'mf-ring-track');
-  track.setAttribute('stroke-width', String(stroke));
-  const valueCircle = document.createElementNS(SVG_NS, 'circle');
-  valueCircle.setAttribute('cx', String(size / 2));
-  valueCircle.setAttribute('cy', String(size / 2));
-  valueCircle.setAttribute('r', String(radius));
-  valueCircle.setAttribute('class', 'mf-ring-value');
-  valueCircle.setAttribute('stroke-width', String(stroke));
-  valueCircle.setAttribute('stroke-dasharray', `${circumference}`);
-  valueCircle.setAttribute('stroke-dashoffset', `${circumference * (1 - pct)}`);
-  valueCircle.setAttribute('transform', `rotate(-90 ${size / 2} ${size / 2})`);
-  svg.appendChild(track);
-  svg.appendChild(valueCircle);
-  wrap.appendChild(svg);
-  wrap.appendChild(el('div', { cls: 'mf-ring-center' }, [
-    el('span', { cls: 'mf-ring-number', text: `${Math.round(pct * 100)}%` }),
-    el('span', { cls: 'mf-ring-label', text: label }),
-  ]));
-  return wrap;
 }
 
 function barChart(items, { showValues = true, label = '' } = {}) {
@@ -230,7 +192,6 @@ module.exports = {
   appendChildren,
   icon,
   button,
-  ring,
   barChart,
   progressBar,
   typeIcon,

@@ -15,6 +15,8 @@
 
 const { Notice } = require('obsidian');
 const { createSuperMemoHostBridge } = require('../supermemo/host-wiring.js');
+const { projectTopic, toQueueTopic } = require('./topic-projection.js');
+const { AutoPolicyPreviewModal } = require('../views/auto-policy-modal.js');
 const {
   generateUuidV4,
   generateSubCardId,
@@ -370,21 +372,100 @@ function attachSuperMemoWiring(plugin) {
   plugin.previewAutoOverloadPolicy = (options = {}) => {
     const mode = options.mode || (typeof plugin._mfUs1EffectiveMode === 'function' ? plugin._mfUs1EffectiveMode() : 'unified');
     const today = options.today || (typeof plugin._fsrsTodayIso === 'function' ? plugin._fsrsTodayIso(new Date()) : new Date().toISOString().slice(0, 10));
-    const topics = Array.isArray(options.topics)
-      ? options.topics
-      : (Array.isArray(options.items) ? options.items : []);
-    return bridge.autoPolicy.planAutoPostpone(topics, {
+    const protectTopPriority = options.protectTopPriority ?? 20;
+    const metaById = new Map();
+    let topics;
+    if (Array.isArray(options.topics)) {
+      topics = options.topics;
+    } else if (Array.isArray(options.items)) {
+      topics = options.items;
+    } else {
+      const rows = typeof plugin.getIRRows === 'function' ? plugin.getIRRows() : [];
+      topics = [];
+      for (const row of rows) {
+        const projected = projectTopic(row, { mode });
+        if (!projected?.writable || projected.status !== 'active') continue;
+        const topic = toQueueTopic(projected);
+        if (!topic) continue;
+        const est = Number(row?.fm?.estimated_minutes);
+        if (Number.isFinite(est) && est > 0) topic.estimated_minutes = est;
+        topics.push(topic);
+        const stableId = topic.mf_id || topic.stableId || topic.stable_id;
+        if (stableId) {
+          metaById.set(String(stableId).toLowerCase(), {
+            path: projected.path || row?.tfile?.path || null,
+            title: projected.basename || row?.tfile?.basename || null,
+          });
+        }
+      }
+    }
+    const plan = bridge.autoPolicy.planAutoPostpone(topics, {
       today,
       mode,
       windowDays: options.windowDays ?? 7,
       dailyBudgetMinutes: options.dailyBudgetMinutes ?? plugin.settings?.queueConfig?.dailyBudgetMinutes ?? 30,
       maxOverdueCount: options.maxOverdueCount ?? null,
       maxOverdueMinutes: options.maxOverdueMinutes ?? null,
-      protectTopPriority: options.protectTopPriority ?? 20,
+      protectTopPriority,
       batchId: options.batchId ?? null,
       forcePreview: options.forcePreview !== false,
       executeSilently: Boolean(options.executeSilently),
     });
+    if (plan && plan.ok) {
+      plan.protectTopPriority = protectTopPriority;
+      const enrichList = list => {
+        if (!Array.isArray(list)) return;
+        for (const entry of list) {
+          if (!entry || !entry.stableId) continue;
+          const idKey = String(entry.stableId).toLowerCase();
+          const meta = metaById.get(idKey);
+          const resolvedPath = entry.path || meta?.path || plugin.identityIndex?.getPath?.(entry.stableId) || null;
+          if (resolvedPath && !entry.path) entry.path = resolvedPath;
+          if (!entry.title) {
+            if (meta?.title) {
+              entry.title = meta.title;
+            } else if (resolvedPath) {
+              const base = String(resolvedPath).split('/').pop() || resolvedPath;
+              entry.title = base.replace(/\.md$/i, '');
+            }
+          }
+        }
+      };
+      enrichList(plan.postponedItems);
+      enrichList(plan.protectedItems);
+      enrichList(plan.keptTodayItems);
+    }
+    return plan;
+  };
+
+  plugin.openAutoPolicyPreviewModal = (options = {}) => {
+    const windowDays = options.windowDays ?? 7;
+    const buildPlan = days => plugin.previewAutoOverloadPolicy({
+      ...options,
+      windowDays: days,
+      forcePreview: true,
+    });
+    const modal = new AutoPolicyPreviewModal(plugin.app, {
+      plugin,
+      windowDays,
+      initialPlan: buildPlan(windowDays),
+      buildPlan,
+      onConfirm: async plan => {
+        const res = await plugin.applyConfirmedAutoOverloadPolicy(plan, {
+          confirmed: true,
+          confirmedPlanHash: plan.planHash,
+          confirmedBatchId: plan.batchId,
+        });
+        if (!res?.ok) return res;
+        if (typeof plugin._invalidateIRCollection === 'function') plugin._invalidateIRCollection(true);
+        plugin._scheduleStatusBarRefresh?.(0);
+        const count = res?.result?.appliedCount ?? 0;
+        new Notice(`已应用自动过载延期方案：${count} 项已更新 mf_not_before（原间隔与 A-Factor 未改动）。`, 7000);
+        return res;
+      },
+    });
+    modal.open();
+    return modal;
   };
 
   plugin.applyConfirmedAutoOverloadPolicy = async (plan, confirmation = {}) => (
@@ -418,11 +499,7 @@ function attachSuperMemoWiring(plugin) {
       id: 'memoflow-auto-policy-preview',
       name: '预览自动过载延期方案（Auto-policy，仅预览不静默执行）',
       callback: () => {
-        if (typeof plugin.openOverloadDialog === 'function') {
-          void plugin.openOverloadDialog();
-        } else {
-          new Notice('请通过过载处理对话框预览并确认延期方案。');
-        }
+        plugin.openAutoPolicyPreviewModal();
       },
     });
   }

@@ -33,14 +33,11 @@ test('a fresh install defaults to Unified', () => {
   assert.equal(plugin._mfUs1EffectiveMode(), 'unified');
 });
 
-test('the real settings tab offers a simple algorithm selector and update check', () => {
-  assert.match(SETTINGS_VIEW, /this\._schedulerMode\(containerEl\)/);
-  assert.match(SETTINGS_VIEW, /this\._updateCheck\(containerEl\)/);
-  assert.match(SETTINGS_VIEW, /MF-US-1（当前唯一算法）/);
-  assert.equal(/addOption\('legacy'/.test(SETTINGS_VIEW), false, 'no legacy option in product selector');
-  assert.match(SETTINGS_VIEW, /检查更新/);
-  const modeSection = SETTINGS_VIEW.slice(SETTINGS_VIEW.indexOf('_schedulerMode(root)'), SETTINGS_VIEW.indexOf('_updateCheck(root)'));
-  assert.equal(/授权|批准|approval|激活 Unified/.test(modeSection), false, 'no authorization jargon in the everyday selector');
+test('the real settings tab stays minimal with no legacy selector or authorization jargon', () => {
+  assert.equal(/addOption\('legacy'|addOption\('shadow'/.test(SETTINGS_VIEW), false, 'no legacy/shadow option in product settings');
+  assert.equal(/授权|批准|approval|激活 Unified/.test(SETTINGS_VIEW), false, 'no authorization jargon in the everyday settings');
+  assert.match(SETTINGS_VIEW, /日常学习流/);
+  assert.match(SETTINGS_VIEW, /内置 FSRS 卡片/);
 });
 
 test('startup auto-authorizes Unified without any dialog and persists across restart', async () => {

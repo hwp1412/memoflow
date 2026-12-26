@@ -4,68 +4,39 @@ const { Modal } = require('obsidian');
 
 class MemoFlowUserGuideModal extends Modal {
   onOpen() {
-    this.titleEl.setText('MemoFlow 使用指南');
+    this.titleEl.setText('MemoFlow V1 使用指南');
     const root = this.contentEl;
     root.empty();
     root.addClass('mf-guide-modal');
 
-    const section = (title, children) => {
+    const section = (title, text) => {
       root.createEl('h3', { text: title });
-      for (const child of children) {
-        if (typeof child === 'string') root.createEl('p', { text: child });
-        else root.appendChild(child);
-      }
-    };
-    const list = items => {
-      const ul = root.createEl('ul');
-      for (const item of items) ul.createEl('li', { text: item });
-      return ul;
+      root.createEl('p', { text });
     };
 
-    section('快速开始', [
-      '打开一条来源或摘录，点阅读条上的「评阅并下一项」按间隔推进；摘录已完全消化时再点「标记完成」。',
-      '需要摘录时，选中文字后运行「生成时间戳摘录（选中 / 剪贴板）」，或点总览的「摘录选中 / 剪贴板」。',
-      '需要制卡时，在摘录阅读条点「制卡」；基础问答和 ==Cloze== 都支持。',
-      '卡片复习交给 Spaced Repetition：卡片阅读条点「复习此卡」。',
-    ]);
+    section(
+      '1. 1 秒加入学习',
+      '右键任意 PDF 或 Markdown 笔记 →「加入 MemoFlow 学习队列」，自动分配稳定 mf_id 并进入每日调度。',
+    );
 
-    section('每日流程', [
-      list([
-        '总览 →「开始今日学习」：构建今日混合 session（主题 + 卡片）。',
-        '来源：读一小段，记录页码，评阅并进入下一项。',
-        '摘录：可继续精简、再摘录或「制卡」，点「评阅并下一项」安排下次重访；彻底消化完再点「标记完成」。',
-        '卡片：在 Spaced Repetition 中显示答案、评分；SR 负责下次复习日期。',
-        '过载：总览「过载处理」→ 预览负荷并执行 Mercy（支持一键「撤销上次 Mercy」），或设置里开启自动过载。',
-      ]),
-    ]);
+    section(
+      '2. 零阻力开跑',
+      '点击右下角「▶ 今日待学」胶囊或左侧播放图标，按优先级与混排比例直接推进今日学习流。',
+    );
 
-    section('优先级与子集复习', [
-      '阅读条和总览队列的 P 数字都可点击；P1 最高，P100 最低。',
-      '队列按类型 / 逾期 / 搜索筛选后，底部「复习筛选（N）」只把当前筛选结果组成 session。',
-    ]);
+    section(
+      '3. 原地加工与双链',
+      '在 PDF 中选中文字后直接点顶部「选区摘录」，自动清洗断行并附带 [[<pdfPath>#page=N]] 回页双链；在摘录页可自由改写、建立 [[双链]]、继续多级摘录或选中词句一键挖空制卡。',
+    );
 
-    section('PDF、阅读点与摘录', [
-      '来源有 PDF 时，阅读条显示 p.N / 总页数；点页码打开阅读点。',
-      '「评阅并下一项」会问读到的页码，写入 read_point 并更新排程。',
-      '时间戳摘录会带 `**来源**：[[...pdf#page=N|...]]`；点击可回 PDF。',
-    ]);
-
-    section('推荐快捷键', [
-      '命令面板搜索中文命令即可；原有命令 ID 不变，旧快捷键继续有效。',
-    ]);
-
-    section('故障排查', [
-      list([
-        '卡片不能复习：确认 Spaced Repetition 已启用，且 deck tag 为 flashcards/incremental-reading。',
-        'PDF 打不开：确认 pdf_path 或 pdf_vault_path 指向 Vault 内/外真实存在的 PDF。',
-        '没有到期项：检查 next_review 和状态；或运行「构建今日学习队列」。',
-        '详细复现：见 docs/WORKFLOW-TEST.md；SR 安装见 docs/SR-SETUP.md。',
-      ]),
-    ]);
+    section(
+      '4. 卡片键盘流与 Bases 管理',
+      '复习页按 Space 翻面、1-4 评分、E 原地改题、Z 撤销上次评分；用命令面板或设置页一键生成 .base 预设视图，通过 Obsidian 原生 Bases 管理优先级与顽固错题。',
+    );
 
     root.createEl('p', {
       cls: 'mf-guide-footnote',
-      text: 'MemoFlow 个人自用版 · 作者：三斤的多多 / DeepSeek。保留 Incremental Reading Toolkit 的调度引擎；卡片评分与下次日期由 Spaced Repetition 负责。',
+      text: 'MemoFlow V1 · 内置 MF-US-1 增量阅读调度与 FSRS-5.1 闪卡引擎。',
     });
   }
 

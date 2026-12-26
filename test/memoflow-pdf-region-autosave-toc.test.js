@@ -178,95 +178,6 @@ test('pdf-toc parses ranges, validates bounds, extracts outline, and builds chap
   assert.ok(note.includes('# Chapter 1'));
 });
 
-test('MemoFlowSettingTab renders auto_save_pdf_page toggle defaulting to true', () => {
-  const createdSettings = [];
-  class FakeEl {
-    empty() {}
-    createDiv() { return new FakeEl(); }
-    toggleClass() {}
-  }
-  class FakeSetting {
-    constructor() {
-      this.name = '';
-      this.toggles = [];
-      createdSettings.push(this);
-    }
-    setName(name) { this.name = name; return this; }
-    setDesc() { return this; }
-    setHeading() { return this; }
-    addButton() { return this; }
-    addExtraButton() { return this; }
-    addText(fn) {
-      fn({
-        inputEl: { type: '', step: '', min: '', max: '', toggleClass() {} },
-        setPlaceholder() { return this; },
-        setValue() { return this; },
-        onChange() { return this; },
-      });
-      return this;
-    }
-    addDropdown(fn) {
-      fn({ addOption() { return this; }, setValue() { return this; }, onChange() { return this; } });
-      return this;
-    }
-    addColorPicker(fn) {
-      fn({ setValue() { return this; }, onChange() { return this; } });
-      return this;
-    }
-    addToggle(fn) {
-      const toggle = { value: null, handler: null };
-      this.toggles.push(toggle);
-      fn({
-        setValue(v) { toggle.value = v; return this; },
-        onChange(h) { toggle.handler = h; return this; },
-      });
-      return this;
-    }
-  }
-  class FakePluginSettingTab {
-    constructor(app, plugin) { this.app = app; this.plugin = plugin; this.containerEl = new FakeEl(); }
-  }
-
-  const target = path.join(ROOT, 'src', 'views', 'settings-tab.js');
-  const origLoad = Module._load;
-  delete require.cache[target];
-  Module._load = function load(request, parent, isMain) {
-    if (request === 'obsidian') return { PluginSettingTab: FakePluginSettingTab, Setting: FakeSetting, Notice: class {} };
-    return origLoad.apply(this, arguments);
-  };
-  try {
-    const { MemoFlowSettingTab } = require(target);
-    let saves = 0;
-    const plugin = {
-      manifest: { version: '1.0.3' },
-      settings: {
-        scheduling: {},
-        queue: { sidebar_enabled: true, default_tag_filter: '', sort_key: 'urgency', mix_cards: true },
-        inline_cards: { enabled: false, qa_regex: '', cloze_regex: '' },
-        spaced_repetition: { flashcardTag: 'flashcards/incremental-reading', multilineCardSeparator: '?', multilineReversedCardSeparator: '??' },
-        tree: { show_completed: false, child_warn_threshold: 100 },
-        paths: { sources: 'S', extracts: 'E', cards: 'C', attachments: 'A', categories: 'Cat', dashboard: 'D.md', review_log: 'L.md' },
-        misc: { date_format: 'YYYY-MM-DD', extract_highlight_color: '#ffd166', debug: false, auto_overload: false, overload_threshold: 10 },
-      },
-      isSpacedRepetitionReady: () => true,
-      _mfUs1EffectiveMode: () => 'unified',
-      mfUs1ActivationDiagnostics: () => ({ authorized: true, activationBlockers: [] }),
-      saveSettings: async () => { saves += 1; },
-    };
-    const tab = new MemoFlowSettingTab({}, plugin);
-    tab.display();
-    const setting = createdSettings.find(s => s.name === '自动保存 PDF 阅读页码');
-    assert.ok(setting);
-    assert.equal(setting.toggles[0].value, true);
-    setting.toggles[0].handler(false);
-    assert.equal(plugin.settings.misc.auto_save_pdf_page, false);
-    assert.equal(saves, 1);
-  } finally {
-    Module._load = origLoad;
-    delete require.cache[target];
-  }
-});
-
 test('src/main.js wires PDF region crop, read_point auto-save, and TOC split behaviors', async () => {
   assert.match(SRC_MAIN, /id: 'memoflow-pdf-region-extract'/);
   assert.equal(SRC_MAIN.includes("id: 'memoflow-split-pdf-toc'"), false);
@@ -408,7 +319,7 @@ test('src/main.js wires PDF region crop, read_point auto-save, and TOC split beh
     assert.equal(createdExtracts.length, 1);
     assert.equal(createdExtracts[0].text, `![[${binaryWrites[0].path}]]`);
     assert.equal(createdExtracts[0].page, 12);
-    assert.equal(createdExtracts[0].pdfRects, '0.1,0.2,0.4,0.3');
+    assert.equal(createdExtracts[0].pdfRects, undefined);
     assert.equal(promptedOpens.length, 1);
 
     // 3. splitPdfByToc opens modal when outline exists, and handles missing PDF/outline gracefully

@@ -49,9 +49,7 @@ test('extract creation distinguishes cancellation from an automatic interval', (
 });
 
 test('extract notes receive a configurable highlight in editor and reading views', () => {
-  const settingsTab = fs.readFileSync(path.join(__dirname, '..', 'src', 'views', 'settings-tab.js'), 'utf8');
   assert.match(main, /extract_highlight_color: DEFAULT_EXTRACT_HIGHLIGHT_COLOR/);
-  assert.match(settingsTab, /setName\('摘录高亮颜色'\)/);
   assert.match(main, /getFm\(this\.app, view\.file\)\?\.type === 'extract'/);
   assert.match(main, /toggleClass\('ir-extract-view', isExtract\)/);
   assert.match(main, /editor\.replaceRange\(excerptHighlightMarkup\(editor\.getRange\(from, to\)\), from, to\)/);
