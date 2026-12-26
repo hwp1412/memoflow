@@ -33,6 +33,7 @@ const quickAdmit = require('./data/quick-admit.js');
 const markdownTemplates = require('./data/markdown-templates.js');
 const basesPresets = require('./data/bases-presets.js');
 const basesStudy = require('./data/bases-study.js');
+const wikilinkResonance = require('./data/wikilink-resonance.js');
 const cardCore = require('./data/card.js');
 const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
@@ -175,6 +176,11 @@ class MemoFlowPlugin extends BasePlugin {
       id: 'memoflow-open-bases-console',
       name: '打开 MemoFlow 总控台（Bases）',
       callback: () => this.openBasesConsole(),
+    });
+    this.addCommand({
+      id: 'memoflow-study-linked-notes',
+      name: '学习本页双链关联材料',
+      callback: () => this.studyLinkedNotes(),
     });
     this.addCommand({
       id: 'memoflow-state-diagnostics',
@@ -596,6 +602,7 @@ class MemoFlowPlugin extends BasePlugin {
         view.__mfReadingAction = null;
       }
       view?.contentEl?.querySelector(':scope > .mf-reading-bar')?.remove();
+      view?.contentEl?.querySelector(':scope > .mf-resonance-strip')?.remove();
     }
     for (const leaf of this.app.workspace.getLeavesOfType?.('pdf') || []) {
       const contentEl = leaf.view?.contentEl;
@@ -1044,6 +1051,24 @@ class MemoFlowPlugin extends BasePlugin {
     }
     const viewTitle = this._basesViewTitle(view) || 'Bases 视图';
     await this.buildSubsetSession(paths, { openFirst: true, label: viewTitle });
+    return paths;
+  }
+
+  async studyLinkedNotes() {
+    const file = this.app?.workspace?.getActiveFile?.() || null;
+    if (!file || file.extension !== 'md') {
+      new Notice('请先打开一个 Markdown 笔记，再学习本页双链关联材料。', 6000);
+      return [];
+    }
+    const resolvedLinks = this.app?.metadataCache?.resolvedLinks || {};
+    const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+    const paths = wikilinkResonance.collectLinkedStudyPaths({ targetPath: file.path, resolvedLinks, rows });
+    if (!paths.length) {
+      new Notice('当前笔记的双链关联材料里没有可学习的 MemoFlow 条目。', 6000);
+      return [];
+    }
+    const base = file.basename || String(file.path || '').split('/').pop().replace(/\.md$/i, '');
+    await this.buildSubsetSession(paths, { openFirst: true, label: `双链 · ${base}` });
     return paths;
   }
 
@@ -1638,6 +1663,57 @@ class MemoFlowPlugin extends BasePlugin {
     return bar;
   }
 
+  _buildResonanceStrip(file, fm) {
+    if (!file || (fm?.type !== 'extract' && fm?.type !== 'card')) return null;
+    let resonances = [];
+    try {
+      const resolvedLinks = this.app?.metadataCache?.resolvedLinks || {};
+      const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+      resonances = wikilinkResonance.findCrossBookResonances({ filePath: file.path, resolvedLinks, rows });
+    } catch (error) {
+      console.warn('[MemoFlow] could not compute wikilink resonances', error);
+      return null;
+    }
+    if (!Array.isArray(resonances) || resonances.length === 0) return null;
+    const strip = document.createElement('div');
+    strip.className = 'mf-resonance-strip';
+    strip.dataset.path = file.path;
+    const label = document.createElement('span');
+    label.className = 'mf-resonance-label';
+    label.textContent = '共振 ·';
+    strip.appendChild(label);
+    for (const resonance of resonances) {
+      const link = document.createElement('a');
+      link.className = 'internal-link mf-resonance-link';
+      if (link.dataset) link.dataset.href = resonance.path;
+      link.setAttribute?.('data-href', resonance.path);
+      link.setAttribute?.('href', resonance.path);
+      link.setAttribute?.('aria-label', `${resonance.title} · via ${resonance.sharedConcept}`);
+      link.textContent = resonance.title;
+      const via = document.createElement('span');
+      via.className = 'mf-resonance-via';
+      via.textContent = `via ${resonance.sharedConcept}`;
+      link.appendChild(via);
+      link.addEventListener('click', event => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        void this.app.workspace.openLinkText?.(resonance.path, file.path, true);
+      });
+      link.addEventListener('mouseover', event => {
+        this.app.workspace.trigger?.('hover-link', {
+          event,
+          source: 'preview',
+          hoverParent: this,
+          targetEl: link,
+          linktext: resonance.path,
+          sourcePath: file.path,
+        });
+      });
+      strip.appendChild(link);
+    }
+    return strip;
+  }
+
   _syncReadingSurface() {
     try {
       for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
@@ -1646,6 +1722,7 @@ class MemoFlowPlugin extends BasePlugin {
         const file = view?.file;
         if (!contentEl || !(file instanceof TFile)) continue;
         const existing = contentEl.querySelector(':scope > .mf-reading-bar');
+        const existingResonance = contentEl.querySelector(':scope > .mf-resonance-strip');
         const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
         // A Source/Extract always gets its action bar, even when it is opened
         // outside today's session (needed for multi-level Extract: open an
@@ -1655,10 +1732,20 @@ class MemoFlowPlugin extends BasePlugin {
           : null;
         if (!info) {
           existing?.remove();
+          existingResonance?.remove();
           continue;
         }
         existing?.remove();
-        contentEl.prepend(this._buildReadingBar(file, fm, info));
+        existingResonance?.remove();
+        const bar = this._buildReadingBar(file, fm, info);
+        contentEl.prepend(bar);
+        const resonanceStrip = this._buildResonanceStrip(file, fm);
+        if (resonanceStrip) {
+          if (typeof bar.after === 'function') bar.after(resonanceStrip);
+          else if (typeof contentEl.insertBefore === 'function') contentEl.insertBefore(resonanceStrip, bar.nextSibling || null);
+          else if (typeof contentEl.appendChild === 'function') contentEl.appendChild(resonanceStrip);
+          else if (typeof contentEl.append === 'function') contentEl.append(resonanceStrip);
+        }
       }
       this._syncReadingHeaderActions();
       this._syncBasesViewActions();

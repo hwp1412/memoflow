@@ -208,6 +208,71 @@
   color: var(--text-normal);
 }
 
+/* Cross-book wikilink resonance strip: 26px, quiet, native variables only. */
+.view-content > .mf-resonance-strip {
+  width: min(calc(100% - 28px), 980px);
+  margin: -6px auto 8px;
+}
+
+.mf-resonance-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  overflow: hidden;
+  border: none;
+  border-radius: 6px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-family: var(--font-interface);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mf-resonance-label {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.mf-resonance-strip a.mf-resonance-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  max-width: 300px;
+  height: 20px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mf-resonance-strip a.mf-resonance-link:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.mf-resonance-via {
+  color: var(--text-muted);
+  font-size: 10px;
+  opacity: 0.65;
+}
+
+.mf-resonance-strip a.mf-resonance-link:focus-visible {
+  outline: 2px solid var(--text-normal);
+  outline-offset: 1px;
+}
+
 
 /* Reading action popover */
 .mf-reading-popover {
@@ -340,7 +405,7 @@
   --callout-color: var(--text-normal);
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
-  border-left: 3px solid var(--interactive-accent);
+  border-left: 3px solid var(--background-modifier-border);
   border-radius: 6px;
 }
 

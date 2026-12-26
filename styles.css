@@ -17,13 +17,7 @@
 .ir-settings-section input.is-invalid { border-color: var(--text-error); }
 .ir-settings-section input[type='text'] { width: min(360px, 42vw); }
 
-/* Extract notes — colour variables are set per Markdown view from plugin settings. */
-.ir-extract-view .markdown-preview-sizer,
-.ir-extract-view .cm-content {
-  background: var(--ir-extract-highlight-background, rgba(255, 209, 102, 0.18));
-  box-shadow: inset 4px 0 0 var(--ir-extract-highlight-color, #ffd166);
-  border-radius: 4px;
-}
+/* Inline excerpt text highlight only. Extract pages now inherit Obsidian's native paper background. */
 .ir-excerpt-text {
   color: inherit;
   background: var(--ir-extract-highlight-background, rgba(255, 209, 102, 0.18));
