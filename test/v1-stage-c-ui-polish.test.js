@@ -273,7 +273,7 @@ test('Stage C queue-view: MemoFlowQueueView renders monochrome SVG icons, count 
   }
 });
 
-test('Stage C reading bar and PDF bar render slim controls, mod-cta primary button, and micro invalid-priority badge', () => {
+test('Stage C reading bar and PDF bar use minimal icon-only controls, aria labels, no mod-cta, and a micro invalid-priority badge', () => {
   const prevDoc = global.document;
   global.document = {
     createElement: tag => makeFakeElement(tag),
@@ -293,22 +293,49 @@ test('Stage C reading bar and PDF bar render slim controls, mod-cta primary butt
 
     assert.ok(!barNodes.some(el => el.classList?.contains?.('mf-rb-dot')), 'decorative dot removed');
     assert.ok(!barNodes.some(el => el.classList?.contains?.('mf-rb-hint')), 'verbose hint removed');
+    assert.ok(!barNodes.some(el => el.classList?.contains?.('mf-rb-type')), 'verbose reading/extract type pill removed');
+    assert.equal(barNodes.some(el => /阅读|评阅并下一项|完成阅读/.test(el.textContent || '')), false, 'verbose button text removed');
 
     const warning = barNodes.find(el => el.classList?.contains?.('mf-rb-warning'));
     assert.ok(warning, 'invalid priority micro-badge rendered');
     assert.equal(warning.textContent, 'P 无效');
     assert.match(warning.title, /priority 无效：abc/);
 
-    const primaryBtn = barNodes.find(el => el.classList?.contains?.('mf-rb-btn') && el.classList.contains('is-primary'));
-    assert.ok(primaryBtn?.classList.contains('mod-cta'), 'primary reading bar button must carry mod-cta');
+    const actionButtons = barNodes.filter(el => el.classList?.contains?.('mf-rb-btn'));
+    assert.deepEqual(actionButtons.map(el => el.dataset.mfAction), [
+      'clipboard-extract', 'quick-cloze', 'create-card', 'mark-done', 'skip', 'grade', 'more',
+    ]);
+    assert.deepEqual(actionButtons.map(el => el.dataset.icon), [
+      'scissors', 'brackets', 'square-plus', 'check', 'skip-forward', 'arrow-right', 'more-horizontal',
+    ]);
+    assert.ok(actionButtons.every(el => el.getAttribute('aria-label')), 'every icon action has a Chinese aria-label');
+    assert.ok(actionButtons.every(el => el.getAttribute('data-tooltip-position') === 'bottom'));
+    assert.ok(actionButtons.every(el => el.textContent === ''), 'icon buttons carry no visible text');
+    assert.equal(actionButtons.some(el => el.classList.contains('mod-cta')), false, 'no purple mod-cta class remains');
+
+    const primaryBtn = actionButtons.find(el => el.classList.contains('is-primary'));
+    assert.ok(primaryBtn, 'primary next-step button exists');
+    assert.equal(primaryBtn.getAttribute('aria-label'), '下一步');
+    assert.equal(primaryBtn.dataset.mfAction, 'grade');
+    assert.equal(primaryBtn.dataset.icon, 'arrow-right');
+    assert.equal(primaryBtn.classList.contains('mod-cta'), false, 'primary reading bar button must not carry mod-cta');
 
     const pdfBar = plugin._buildPdfActionBar({}, { path: 'Sources/Book.md', basename: 'Book' }, { type: 'source', priority: 'bad' });
     const pdfNodes = collectNodes(pdfBar);
-    const pdfPrimary = pdfNodes.find(el => el.classList?.contains?.('mf-pdf-btn') && el.classList.contains('is-primary'));
-    assert.ok(pdfPrimary?.classList.contains('mod-cta'), 'primary PDF bar button must carry mod-cta');
+    const pdfButtons = pdfNodes.filter(el => el.classList?.contains?.('mf-pdf-btn'));
+    assert.deepEqual(pdfButtons.map(el => el.dataset.mfAction), ['pdf-selection-extract', 'pdf-region-extract', 'skip', 'complete', 'more']);
+    assert.deepEqual(pdfButtons.map(el => el.dataset.icon), ['scissors', 'crop', 'skip-forward', 'arrow-right', 'more-horizontal']);
+    assert.ok(pdfButtons.every(el => el.getAttribute('aria-label')));
+    assert.ok(pdfButtons.every(el => el.getAttribute('data-tooltip-position') === 'bottom'));
+    assert.equal(pdfButtons.some(el => el.classList.contains('mod-cta')), false, 'primary PDF bar button must not carry mod-cta');
+    const pdfPrimary = pdfButtons.find(el => el.classList.contains('is-primary'));
+    assert.equal(pdfPrimary?.getAttribute('aria-label'), '下一步');
+    assert.equal(pdfPrimary?.dataset.mfAction, 'complete');
+    assert.equal(pdfPrimary?.dataset.icon, 'arrow-right');
     const pdfWarning = pdfNodes.find(el => el.classList?.contains?.('mf-rb-warning'));
     assert.equal(pdfWarning?.textContent, 'P 无效');
     assert.equal(pdfNodes.some(el => el.classList?.contains?.('mf-pdf-hl-count')), false, 'highlight count badge removed');
+    assert.equal(pdfNodes.some(el => el.classList?.contains?.('mf-pdf-stage')), false, 'verbose PDF stage pill removed');
   } finally {
     global.document = prevDoc;
   }
