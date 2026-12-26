@@ -2,6 +2,7 @@
 
 const { PluginSettingTab, Setting, Notice } = require('obsidian');
 const { createPluginUpdater, tryReloadPlugin } = require('../core/plugin-updater.js');
+const { openHotkeySettings } = require('./hotkey-settings-link.js');
 
 const PATH_DEFAULTS = {
   sources: 'Sources/Incremental Reading/Sources',
@@ -270,6 +271,26 @@ class MemoFlowSettingTab extends PluginSettingTab {
       .addButton(button => button
         .setButtonText('检查更新')
         .onClick(() => { void this._checkForPluginUpdate(button); }));
+
+    new Setting(section)
+      .setName('使用指南')
+      .setDesc('查看 MemoFlow 完整工作流、功能图标说明与快捷键速查')
+      .addButton(button => button
+        .setButtonText('打开指南')
+        .onClick(() => { this.plugin.openUserGuide(); }));
+
+    new Setting(section)
+      .setName('快捷键设置')
+      .setDesc('为开始学习、选区摘录、一键挖空、Bases / 双链开刷等命令自定义快捷键')
+      .addButton(button => button
+        .setButtonText('前往快捷键设置')
+        .onClick(() => { this._openHotkeySettings(); }));
+  }
+
+  _openHotkeySettings() {
+    // Shared helper performs app.setting?.open?.() / app.setting?.openTabById?.('hotkeys')
+    // and filters the hotkey search box; it shows a Notice when the API is unavailable.
+    return openHotkeySettings(this.app);
   }
 
   async _checkForPluginUpdate(button) {
