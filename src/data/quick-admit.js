@@ -20,6 +20,52 @@ function normalizeComparePath(value) {
   return String(value == null ? '' : value).replace(/\\/g, '/').replace(/^\/+/, '').trim().toLowerCase();
 }
 
+// ---- Auto-admit-inbox path matching (pure) ------------------------------
+
+function normalizeInboxDirectory(value) {
+  return String(value == null ? '' : value)
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/{2,}/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+}
+
+function isPathInDirectory(filePath, directory) {
+  const file = String(filePath == null ? '' : filePath).replace(/\\/g, '/').replace(/^\/+/, '').toUpperCase();
+  const dir = normalizeInboxDirectory(directory).toUpperCase();
+  if (!file || !dir) return false;
+  return file === dir || file.startsWith(`${dir}/`);
+}
+
+function isHiddenVaultPath(filePath) {
+  const clean = normalizeInboxDirectory(filePath);
+  if (!clean) return true;
+  return clean.split('/').some(segment => segment.startsWith('.'));
+}
+
+// True only for a truly new .md/.pdf directly/recursively inside the configured
+// inbox directory, excluding hidden files and plugin-owned source/extract/card
+// directories. An empty inbox setting disables the feature entirely.
+function isAutoAdmitInboxCandidate(filePath, settings = {}) {
+  const paths = settings && settings.paths ? settings.paths : {};
+  const inbox = normalizeInboxDirectory(paths.auto_admit_inbox);
+  if (!inbox) return false;
+  const clean = normalizeInboxDirectory(filePath);
+  if (!clean || isHiddenVaultPath(clean)) return false;
+  if (!/\.(md|pdf)$/i.test(clean)) return false;
+  if (!isPathInDirectory(clean, inbox)) return false;
+  for (const key of ['sources', 'extracts', 'cards']) {
+    if (isPathInDirectory(clean, paths[key])) return false;
+  }
+  return true;
+}
+
+function isAdmittedMarkdownFrontmatter(frontmatter) {
+  if (!frontmatter || typeof frontmatter !== 'object') return false;
+  if (['source', 'extract', 'card'].includes(String(frontmatter.type || '').trim())) return true;
+  return frontmatter.mf_id != null && String(frontmatter.mf_id).trim() !== '';
+}
+
 function isPdfSourceForFile(frontmatter, pdfPath) {
   if (!frontmatter || frontmatter.type !== 'source') return false;
   const target = normalizeComparePath(pdfPath);
@@ -95,6 +141,11 @@ function admissionTags(tags) {
 
 module.exports = {
   DEFAULT_ADMIT_PRIORITY,
+  normalizeInboxDirectory,
+  isPathInDirectory,
+  isHiddenVaultPath,
+  isAutoAdmitInboxCandidate,
+  isAdmittedMarkdownFrontmatter,
   safeSourceFilename,
   normalizeComparePath,
   isPdfSourceForFile,

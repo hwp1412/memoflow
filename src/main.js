@@ -48,7 +48,10 @@ class MemoFlowPlugin extends BasePlugin {
     this._pdfSelectionCleanups = new Map();
     this._lastPdfSelection = null;
     this._pdfPageSaveTimers = new Map();
+    this._pdfPendingReadPoints = new Map();
     this._pdfEventBusCleanups = new Map();
+    this._autoAdmitInboxReady = false;
+    this._autoAdmitInboxTimers = new Map();
     this._activePdfCropCleanup = null;
     this._activeTopicSession = null;
     this._cardProjectionTimers = new Map();
@@ -192,6 +195,7 @@ class MemoFlowPlugin extends BasePlugin {
       this.registerEvent(this.app.vault.on('create', file => {
         if (file?.extension === 'md') this._identityBridge?.onMetadataChanged(file);
         this._scheduleStatusBarRefresh();
+        this._scheduleAutoAdmitInbox(file);
       }));
       this.registerEvent(this.app.vault.on('delete', file => {
         this._identityBridge?.onDelete(file);
@@ -200,6 +204,7 @@ class MemoFlowPlugin extends BasePlugin {
       this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
         this._identityBridge?.onRename(file, oldPath);
         this._scheduleStatusBarRefresh();
+        this._scheduleAutoAdmitInbox(file, oldPath);
       }));
       // MF-QA-03: card body edits change the live sub-card set; recompute the six
       // card projections after a debounce (the unchanged guard stops write loops).
@@ -212,6 +217,7 @@ class MemoFlowPlugin extends BasePlugin {
       }));
     }
     this.app.workspace.onLayoutReady(() => {
+      this._autoAdmitInboxReady = true;
       this._identityBridge?.syncFromRows();
       this._syncReadingSurface();
       this._scheduleAllCardNoteProjection();
@@ -513,6 +519,14 @@ class MemoFlowPlugin extends BasePlugin {
 
   async onunload() {
     this._cancelPdfRegionCrop?.();
+    this._autoAdmitInboxReady = false;
+    for (const timer of this._autoAdmitInboxTimers?.values?.() || []) {
+      if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(timer);
+    }
+    this._autoAdmitInboxTimers?.clear?.();
+    try { await this._flushAllPdfReadPointsBeforeClose(); } catch (error) {
+      console.warn('[MemoFlow] could not flush PDF read point before unload', error);
+    }
     if (this._statusBarRefreshTimer) {
       const clear = (typeof window !== 'undefined' && typeof window.clearTimeout === 'function')
         ? window.clearTimeout
@@ -858,6 +872,54 @@ class MemoFlowPlugin extends BasePlugin {
     return file;
   }
 
+  _cancelAutoAdmitInboxTimer(path) {
+    if (!path || !this._autoAdmitInboxTimers) return;
+    const timer = this._autoAdmitInboxTimers.get(path);
+    if (timer !== undefined) {
+      if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(timer);
+      this._autoAdmitInboxTimers.delete(path);
+    }
+  }
+
+  // Auto-Admit Inbox: only started after onLayoutReady; create/rename events
+  // wait ~1.5s for clipper/sync writes to settle, then silently de-dupe first.
+  _scheduleAutoAdmitInbox(file, oldPath = null, delayMs = 1500) {
+    if (oldPath) this._cancelAutoAdmitInboxTimer(oldPath);
+    if (!this._autoAdmitInboxReady || !file || !file.path) return false;
+    if (!quickAdmit.isAutoAdmitInboxCandidate(file.path, this.settings)) return false;
+    if (!this._autoAdmitInboxTimers) this._autoAdmitInboxTimers = new Map();
+    this._cancelAutoAdmitInboxTimer(file.path);
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return false;
+    const path = file.path;
+    const timer = window.setTimeout(() => {
+      this._autoAdmitInboxTimers.delete(path);
+      void this._runAutoAdmitInboxFile(path).catch(error => {
+        console.warn('[MemoFlow] auto-admit inbox failed', error);
+      });
+    }, delayMs);
+    this._autoAdmitInboxTimers.set(path, timer);
+    return true;
+  }
+
+  async _runAutoAdmitInboxFile(path) {
+    if (!path) return false;
+    if (!quickAdmit.isAutoAdmitInboxCandidate(path, this.settings)) return false;
+    const file = this._fileByPath(path) || this.app.vault.getAbstractFileByPath?.(path) || null;
+    if (!file) return false;
+    if (file.extension === 'md') {
+      const fm = this.app.metadataCache.getFileCache(file)?.frontmatter || null;
+      if (quickAdmit.isAdmittedMarkdownFrontmatter(fm)) return false;
+    } else if (file.extension === 'pdf') {
+      const rows = typeof this.getIRRows === 'function' ? this.getIRRows() : [];
+      if (rows.some(row => quickAdmit.isPdfSourceForFile(row?.fm, file.path))) return false;
+      if (typeof this._findSourceForPdf === 'function' && this._findSourceForPdf(file)) return false;
+    } else {
+      return false;
+    }
+    await this.quickAdmitFile(file);
+    return true;
+  }
+
   async generateBasesPresetFiles() {
     const plan = basesPresets.planBasesPresetWrites(name => Boolean(this.app.vault.getAbstractFileByPath(name)));
     const created = [];
@@ -1066,6 +1128,15 @@ class MemoFlowPlugin extends BasePlugin {
     }
     const next = this._nextSessionTarget(file.path);
     try {
+      if (
+        ['grade', 'complete', 'skip', 'postpone', 'dismiss', 'mark-done'].includes(action)
+        && fm.type === 'source'
+        && (fm.pdf_path || fm.pdf_vault_path || fm.source_type === 'pdf')
+      ) {
+        // Save the current PDF page before the debounce could be cancelled by
+        // the navigation that follows (fast page flip → immediately switch).
+        await this._flushPdfReadPointBeforeTransition(file);
+      }
       switch (action) {
         case 'start-session':
           await this.buildSessionQueue({ openFirst: true });
@@ -1496,6 +1567,17 @@ class MemoFlowPlugin extends BasePlugin {
       if (this._pdfEventBusCleanups) {
         for (const [pdfPath, cleanup] of this._pdfEventBusCleanups.entries()) {
           if (!activePdfPaths.has(pdfPath)) {
+            // The PDF leaf/view is gone: flush its last pending page before
+            // dropping the pagechanging listener and its debounce timer.
+            try {
+              const pdfFile = this._fileByPath(pdfPath);
+              const source = pdfFile ? this._findSourceForPdf(pdfFile) : null;
+              if (source?.tfile) {
+                void this._flushPdfReadPointBeforeTransition(source.tfile).catch(error => {
+                  console.warn('[MemoFlow] could not flush PDF read point on view close', error);
+                });
+              }
+            } catch (error) { console.warn('[MemoFlow] could not flush PDF read point on view close', error); }
             try { cleanup?.(); } catch { /* ignore cleanup error */ }
             this._pdfEventBusCleanups.delete(pdfPath);
           }
@@ -1937,6 +2019,7 @@ class MemoFlowPlugin extends BasePlugin {
     if (!this._isAutoSavePdfPageEnabled() || !sourceFile) return;
     const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
     if (!fm || fm.type !== 'source') return;
+    const key = sourceFile.path;
     if (!pdfPage.shouldPersistReadPoint({
       currentPage: page,
       storedReadPoint: fm.read_point,
@@ -1944,22 +2027,32 @@ class MemoFlowPlugin extends BasePlugin {
       pageEnd: fm.page_end,
       totalPages: fm.total_pages,
     })) {
+      // The view returned to the already-persisted page: drop a stale timer so
+      // it can never write the abandoned page later.
+      if (this._pdfPageSaveTimers?.has?.(key)) {
+        const stale = this._pdfPageSaveTimers.get(key);
+        if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(stale);
+        this._pdfPageSaveTimers.delete(key);
+      }
+      this._pdfPendingReadPoints?.delete?.(key);
       return;
     }
     if (!this._pdfPageSaveTimers) this._pdfPageSaveTimers = new Map();
-    const key = sourceFile.path;
+    if (!this._pdfPendingReadPoints) this._pdfPendingReadPoints = new Map();
     if (this._pdfPageSaveTimers.has(key)) {
       if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
         window.clearTimeout(this._pdfPageSaveTimers.get(key));
       }
       this._pdfPageSaveTimers.delete(key);
     }
+    this._pdfPendingReadPoints.set(key, page);
     if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
       void this._persistPdfReadPoint(sourceFile, page);
       return;
     }
     const timer = window.setTimeout(() => {
       this._pdfPageSaveTimers.delete(key);
+      if (this._pdfPendingReadPoints?.get?.(key) === page) this._pdfPendingReadPoints.delete(key);
       void this._persistPdfReadPoint(sourceFile, page);
     }, delayMs);
     this._pdfPageSaveTimers.set(key, timer);
@@ -1988,6 +2081,47 @@ class MemoFlowPlugin extends BasePlugin {
     } catch (error) {
       console.error('[MemoFlow] could not auto-save PDF read_point', error);
       return false;
+    }
+  }
+
+  // Cancel the trailing 1.2s debounce and persist the current page right now.
+  // Called before any PDF reading action leaves this source, when a PDF view
+  // is cleaned up, and during onunload so fast page flips are never lost.
+  async _flushPdfReadPointBeforeTransition(sourceFile) {
+    if (!sourceFile) return false;
+    const key = sourceFile.path;
+    const hadTimer = Boolean(this._pdfPageSaveTimers?.has?.(key));
+    if (hadTimer) {
+      const timer = this._pdfPageSaveTimers.get(key);
+      if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(timer);
+      this._pdfPageSaveTimers.delete(key);
+    }
+    const fm = this.app.metadataCache.getFileCache(sourceFile)?.frontmatter;
+    if (!fm || fm.type !== 'source') {
+      this._pdfPendingReadPoints?.delete?.(key);
+      return false;
+    }
+    const view = typeof this._findPdfViewForSource === 'function'
+      ? this._findPdfViewForSource(sourceFile)
+      : null;
+    const fromView = view ? pdfPage.currentPageNumber(view) : null;
+    const pending = this._pdfPendingReadPoints?.get?.(key) ?? null;
+    const currentPage = Number(fromView) > 0 ? Number(fromView) : (Number(pending) > 0 ? Number(pending) : null);
+    this._pdfPendingReadPoints?.delete?.(key);
+    if (!currentPage) return false;
+    if (!hadTimer && Number(currentPage) === Number(fm.read_point)) return false;
+    return await this._persistPdfReadPoint(sourceFile, currentPage);
+  }
+
+  async _flushAllPdfReadPointsBeforeClose() {
+    const paths = new Set(this._pdfPageSaveTimers?.keys?.() || []);
+    for (const leaf of this.app.workspace.getLeavesOfType?.('pdf') || []) {
+      const source = this._findSourceForPdf?.(leaf?.view?.file);
+      if (source?.tfile) paths.add(source.tfile.path);
+    }
+    for (const path of paths) {
+      const file = this._fileByPath(path);
+      if (file) await this._flushPdfReadPointBeforeTransition(file);
     }
   }
 
