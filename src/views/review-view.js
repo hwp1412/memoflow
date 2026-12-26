@@ -314,7 +314,7 @@ class MemoFlowReviewView extends ItemView {
       el('p', { text }),
     ]);
     const actions = el('div', { cls: 'mf-rv-actions', style: 'justify-content:center' });
-    const dashboard = el('button', { cls: 'mf-rv-btn is-primary', text: '打开 MemoFlow 总览', attrs: { type: 'button' } });
+    const dashboard = el('button', { cls: 'mf-rv-btn is-primary mod-cta', text: '打开 MemoFlow 总览', attrs: { type: 'button' } });
     dashboard.addEventListener('click', () => this.plugin.openMemoFlow());
     actions.appendChild(dashboard);
     if (!this.paths.length && this.mode !== 'cards') {
@@ -332,7 +332,7 @@ class MemoFlowReviewView extends ItemView {
 
   _actionButton(label, handler, { primary = false, subtle = false } = {}) {
     const button = el('button', {
-      cls: `mf-rv-btn${primary ? ' is-primary' : ''}${subtle ? ' is-subtle' : ''}`,
+      cls: `mf-rv-btn${primary ? ' is-primary mod-cta' : ''}${subtle ? ' is-subtle' : ''}`,
       text: label,
       attrs: { type: 'button' },
     });
@@ -559,7 +559,7 @@ class MemoFlowReviewView extends ItemView {
       box.appendChild(pathList);
 
       const regenBtn = el('button', {
-        cls: 'mf-rv-btn is-primary mf-rv-regenerate-id',
+        cls: 'mf-rv-btn is-primary mod-cta mf-rv-regenerate-id',
         text: '为当前副本重新生成 mf_id（重置为新卡）',
         attrs: { type: 'button' },
       });
@@ -630,9 +630,9 @@ class MemoFlowReviewView extends ItemView {
 
     const editBtn = el('button', {
       cls: 'mf-rv-btn is-subtle mf-rv-edit-btn',
-      text: '✎ 编辑',
+      text: '编辑',
       attrs: { type: 'button', title: '原地编辑当前卡片（快捷键 E）' },
-    });
+    }, [el('kbd', { cls: 'mf-rv-kbd', text: 'E' })]);
     editBtn.addEventListener('click', () => {
       void this._enterInlineEdit();
     });
@@ -641,7 +641,7 @@ class MemoFlowReviewView extends ItemView {
 
     if (card.isLeech) {
       const banner = el('div', { cls: 'mf-rv-leech-banner' }, [
-        el('span', { text: `⚠️ 顽固错题（已遗忘 ${card.state.lapses} 次）— 建议回到父摘录重新精简或拆卡` }),
+        el('span', { text: `顽固错题（已遗忘 ${card.state.lapses} 次）— 建议回到父摘录重新精简或拆卡` }),
       ]);
       const backBtn = el('button', {
         cls: 'mf-rv-btn',

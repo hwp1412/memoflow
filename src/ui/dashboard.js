@@ -34,20 +34,22 @@ function createDashboard(container, { onAction = () => {}, isMobile = false } = 
     body.textContent = '';
     const counts = model.counts || {};
     dateEl.textContent = model.dateLabel || '';
-    body.appendChild(el('section', { cls: 'mf-card mf-hero-main' }, [
-      el('div', { cls: 'mf-hero-copy' }, [
-        el('div', { cls: 'mf-eyebrow', text: copy.todayStudy }),
-        el('h1', { cls: 'mf-hero-title', text: copy.remaining(Number(counts.due) || 0) }),
-        el('div', { cls: 'mf-stat-row' }, [
-          stat('待学', counts.due),
-          stat('逾期', counts.overdue),
-          stat('新素材', counts.newItems),
-          stat('卡片待复习', counts.cardsDue),
-        ]),
-        el('div', { cls: 'mf-actions' }, [
-          button({ label: copy.start, iconName: 'play', variant: 'primary', action: 'start' }),
-          button({ label: copy.cardReview, iconName: 'card', variant: 'secondary', action: 'card-review' }),
-          button({ label: copy.openQueue, iconName: 'layers', variant: 'secondary', action: 'queue' }),
+    body.appendChild(el('div', { cls: 'mf-hero-grid' }, [
+      el('section', { cls: 'mf-card mf-hero-main' }, [
+        el('div', { cls: 'mf-hero-copy' }, [
+          el('div', { cls: 'mf-eyebrow', text: copy.todayStudy }),
+          el('h1', { cls: 'mf-hero-title', text: copy.remaining(Number(counts.due) || 0) }),
+          el('div', { cls: 'mf-stat-row' }, [
+            stat('待学', counts.due),
+            stat('逾期', counts.overdue),
+            stat('新素材', counts.newItems),
+            stat('卡片待复习', counts.cardsDue),
+          ]),
+          el('div', { cls: 'mf-actions' }, [
+            button({ label: copy.start, iconName: 'play', variant: 'primary', action: 'start' }),
+            button({ label: copy.cardReview, iconName: 'card', variant: 'secondary', action: 'card-review' }),
+            button({ label: copy.openQueue, iconName: 'layers', variant: 'secondary', action: 'queue' }),
+          ]),
         ]),
       ]),
     ]));

@@ -75,7 +75,7 @@
   height: 24px;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
+  border-radius: 6px;
   background: var(--background-modifier-hover);
   color: var(--text-normal);
   font-size: 11px;
@@ -170,8 +170,8 @@
 .mf-overload-warning {
   padding: 8px 10px;
   margin-bottom: 10px;
-  border-radius: 8px;
-  border: 1px solid var(--text-warning, #d97706);
+  border-radius: 6px;
+  border: 1px solid var(--text-warning);
   background: var(--background-secondary);
   font-size: 12px;
 }
@@ -206,7 +206,7 @@
 }
 
 .mf-overload-slot.is-overloaded .mf-overload-slot-status {
-  color: var(--text-error, #dc2626);
+  color: var(--text-error);
   font-weight: 600;
 }
 

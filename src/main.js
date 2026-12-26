@@ -12,6 +12,7 @@ const pdfRegion = require('./data/pdf-region.js');
 const pdfToc = require('./data/pdf-toc.js');
 const { VIEW_TYPE, MemoFlowDashboardView } = require('./views/dashboard-view.js');
 const { REVIEW_VIEW_TYPE, MemoFlowReviewView } = require('./views/review-view.js');
+const { QUEUE_VIEW_TYPE, MemoFlowQueueView } = require('./views/queue-view.js');
 const { MemoFlowSettingTab } = require('./views/settings-tab.js');
 const { MemoFlowCardModal } = require('./views/card-modal.js');
 const { MemoFlowPriorityModal } = require('./views/priority-modal.js');
@@ -486,6 +487,13 @@ class MemoFlowPlugin extends BasePlugin {
       { label: MENU_LABELS.advanced[6], run: () => this.migrateLegacyCards() },
       { label: MENU_LABELS.advanced[7], run: () => this.performanceDiagnostics() },
     ]);
+  }
+
+  registerView(type, viewCreator) {
+    if (type === QUEUE_VIEW_TYPE) {
+      return super.registerView(type, leaf => new MemoFlowQueueView(leaf, this));
+    }
+    return super.registerView(type, viewCreator);
   }
 
   applyUiTheme(theme = this.settings?.misc?.ui_theme) {
@@ -1306,22 +1314,15 @@ class MemoFlowPlugin extends BasePlugin {
 
     const main = document.createElement('div');
     main.className = 'mf-rb-main';
-    const dot = document.createElement('span');
-    dot.className = 'mf-rb-dot';
     const label = document.createElement('span');
     label.className = 'mf-rb-label';
-    label.textContent = info.standalone ? '独立阅读' : `今日队列 · ${info.index} / ${info.total}`;
+    label.textContent = info.standalone ? '独立阅读' : `${info.index} / ${info.total}`;
     const sep = document.createElement('span');
     sep.className = 'mf-rb-sep';
     const type = document.createElement('span');
     type.className = 'mf-rb-type mf-stage';
     type.textContent = fm.type === 'source' ? '阅读' : (fm.type === 'card' ? '卡片' : '摘录');
-    const hint = document.createElement('span');
-    hint.className = 'mf-rb-hint';
-    hint.textContent = fm.type === 'card'
-      ? '卡片由内置 FSRS 评分，完成后点下一项'
-      : (fm.type === 'extract' ? '按间隔推进点「评阅并下一项」；已完全消化再点「标记完成」' : '读到这里就评阅并进入下一项');
-    main.append(dot, label, sep, type, hint);
+    main.append(label, sep, type);
 
     if (fm.type !== 'card') {
       const priorityDiagnostic = priorityCore.diagnosePriority(fm.priority);
@@ -1331,13 +1332,13 @@ class MemoFlowPlugin extends BasePlugin {
       priority.textContent = priorityDiagnostic.valid ? `P${priorityDiagnostic.normalized}` : 'P?';
       priority.title = priorityDiagnostic.valid ? '设置优先级' : priorityDiagnostic.message;
       if (!priorityDiagnostic.valid) {
-        // MF-QA-07: non-blocking diagnostic; never rewrite the stored value here.
+        // MF-QA-07: non-blocking micro-badge; never rewrite the stored value here.
         priority.classList.add('is-invalid');
         this._recordPriorityDiagnostic(file, priorityDiagnostic);
         const warning = document.createElement('span');
         warning.className = 'mf-rb-warning';
-        warning.textContent = `priority 无效：${String(fm.priority)}（已保留原值）`;
-        warning.title = priorityDiagnostic.message;
+        warning.textContent = 'P 无效';
+        warning.title = `priority 无效：${String(fm.priority)}（已保留原值）\n${priorityDiagnostic.message}`;
         main.appendChild(warning);
       } else {
         this._clearPriorityDiagnostic(file.path);
@@ -1371,7 +1372,8 @@ class MemoFlowPlugin extends BasePlugin {
     const addButton = (text, action = null, variant = '', data = null) => {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = `mf-rb-btn${variant ? ` ${variant}` : ''}`;
+      const isPrimary = variant.split(/\s+/).includes('is-primary');
+      button.className = `mf-rb-btn${variant ? ` ${variant}` : ''}${isPrimary ? ' mod-cta' : ''}`;
       button.textContent = text;
       if (action) {
         button.addEventListener('click', event => {
@@ -1396,21 +1398,20 @@ class MemoFlowPlugin extends BasePlugin {
       cardDisabled('制卡', '问答卡片不适用；请在摘录/来源中制卡');
       cardDisabled('完成', '问答卡片由内置 FSRS 评分');
     } else {
-      addButton('评阅并下一项', 'grade', 'is-primary');
-      if (fm.type === 'extract') addButton('标记完成', 'mark-done');
-      addButton('跳过', 'skip');
       addButton('剪贴摘录', 'clipboard-extract', '', '复制文字后在当前 Source/Extract 下生成子摘录（多级摘录）');
       const quickClozeBtn = addButton('一键挖空', 'quick-cloze');
       quickClozeBtn.title = '选中正文词句后原地一键生成 Cloze 填空卡（不弹窗、不离开当前笔记）';
       quickClozeBtn.addEventListener('mousedown', event => event.preventDefault());
-      addButton('制卡', 'create-card');
-      const postpone = addButton('延后');
-      postpone.addEventListener('click', event => {
+      if (fm.type === 'extract') addButton('标记完成', 'mark-done');
+      addButton('跳过', 'skip');
+      addButton('评阅并下一项', 'grade', 'is-primary');
+      const more = addButton('···', null, 'is-subtle');
+      more.title = '更多操作（制卡、延后、移出队列）';
+      more.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
-        this._openReadingPopover(event, file, { delayOnly: true });
+        this._openReadingPopover(event, file);
       });
-      addButton('移出队列', 'dismiss', 'is-subtle');
     }
 
     bar.append(main, actions);
@@ -1499,10 +1500,46 @@ class MemoFlowPlugin extends BasePlugin {
     stage.textContent = '阅读';
     bar.appendChild(stage);
 
+    const priorityDiagnostic = priorityCore.diagnosePriority(fm.priority);
+    const priority = document.createElement('button');
+    priority.type = 'button';
+    priority.className = 'mf-rb-priority';
+    priority.textContent = priorityDiagnostic.valid ? `P${priorityDiagnostic.normalized}` : 'P?';
+    priority.title = priorityDiagnostic.valid ? '设置优先级' : priorityDiagnostic.message;
+    if (!priorityDiagnostic.valid) {
+      priority.classList.add('is-invalid');
+      this._recordPriorityDiagnostic(file, priorityDiagnostic);
+      const warning = document.createElement('span');
+      warning.className = 'mf-rb-warning';
+      warning.textContent = 'P 无效';
+      warning.title = `priority 无效：${String(fm.priority)}（已保留原值）\n${priorityDiagnostic.message}`;
+      bar.appendChild(warning);
+    } else {
+      this._clearPriorityDiagnostic(file.path);
+    }
+    priority.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openPriorityDialog(file);
+    });
+    bar.appendChild(priority);
+
+    if (highlightTotal > 0) {
+      const count = document.createElement('span');
+      count.className = 'mf-pdf-hl-count';
+      count.textContent = `高亮 ${highlightTotal}`;
+      count.title = '当前 PDF 已记录的摘录高亮数量（不修改原 PDF 文件）';
+      bar.appendChild(count);
+    }
+
+    const spacer = document.createElement('span');
+    spacer.className = 'mf-pdf-spacer';
+    bar.appendChild(spacer);
+
     const addButton = (label, action, { primary = false, disabled = false, title = '', preserveSelection = false } = {}) => {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = `mf-pdf-btn${primary ? ' is-primary' : ''}`;
+      button.className = `mf-pdf-btn${primary ? ' is-primary mod-cta' : ''}`;
       if (button.dataset) button.dataset.mfAction = action;
       button.textContent = label;
       if (title) button.title = title;
@@ -1527,20 +1564,9 @@ class MemoFlowPlugin extends BasePlugin {
     addButton('框选截图', 'pdf-region-extract', {
       title: '进入框选模式，在 PDF 页面拖动截取图表/公式并高亮回原文',
     });
-    addButton('制卡', 'create-card', {
-      disabled: true,
-      title: '阅读 PDF 阶段先摘录；有摘录后再制卡',
-    });
+    addButton('跳过', 'skip');
     addButton(fm.type === 'extract' ? '评阅并下一项' : '完成阅读', 'complete', { primary: true });
-    addButton('下一项', 'skip');
-    addButton('更多', 'more');
-    if (highlightTotal > 0) {
-      const count = document.createElement('span');
-      count.className = 'mf-pdf-hl-count';
-      count.textContent = `已高亮 ${highlightTotal}`;
-      count.title = '当前 PDF 已记录的摘录高亮数量（不修改原 PDF 文件）';
-      bar.appendChild(count);
-    }
+    addButton('···', 'more', { title: '更多阅读操作' });
     return bar;
   }
 

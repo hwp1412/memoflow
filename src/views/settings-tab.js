@@ -21,8 +21,8 @@ const DATE_LABELS = {
   'YYYY-MM-DD': 'YYYY-MM-DD（年-月-日）',
 };
 const UI_THEME_LABELS = {
-  'typora-github': 'Typora GitHub（默认 · 极简文档风）',
-  'paper-ink': '纸墨（经典暖纸风）',
+  'typora-github': '跟随主题（默认 · 简洁书桌风）',
+  'paper-ink': '阅读字体模式（继承当前主题配色）',
 };
 
 function configuredDateFormat(settings) {
@@ -583,10 +583,10 @@ class MemoFlowSettingTab extends PluginSettingTab {
 
     const lines = ['MemoFlow 环境检查'];
     if (issues.length === 0) {
-      lines.push('✅ 一切就绪。');
+      lines.push('一切就绪。');
       lines.push(...notes);
     } else {
-      lines.push('⚠️ 需要处理：');
+      lines.push('需要处理：');
       for (const issue of issues) lines.push(`- ${issue}`);
     }
     new Notice(lines.join('\n'), 10000);

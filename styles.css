@@ -75,7 +75,7 @@
 .ir-dashboard-activity-value { color: var(--text-normal); font-size: 0.75em; font-variant-numeric: tabular-nums; }
 .ir-dashboard-activity-value.is-zero { color: transparent; }
 .ir-dashboard-activity-track { height: 100%; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid var(--background-modifier-border); }
-.ir-dashboard-activity-bar { width: min(28px, 72%); min-height: 2px; border-radius: 5px 5px 2px 2px; background: linear-gradient(180deg, var(--interactive-accent-hover), var(--interactive-accent)); transition: height 180ms ease; }
+.ir-dashboard-activity-bar { width: min(28px, 72%); min-height: 2px; border-radius: 5px 5px 2px 2px; background: var(--interactive-accent); transition: height 180ms ease; }
 .ir-dashboard-activity-label { min-width: 0; overflow: hidden; color: var(--text-muted); font-size: 0.65em; white-space: nowrap; padding-top: 5px; }
 .ir-dashboard-distribution { display: grid; gap: 12px; }
 .ir-dashboard-distribution-heading { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 4px; color: var(--text-muted); font-size: 0.82em; }

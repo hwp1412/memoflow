@@ -8,23 +8,25 @@ const Module = require('node:module');
 
 const ROOT = path.join(__dirname, '..');
 
-test('dashboard and review stylesheets default to Typora GitHub and preserve Paper-and-Ink', () => {
+test('MemoFlow stylesheets use Obsidian native CSS variables with zero gradients or hardcoded theme hex colors', () => {
   const dashboard = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'dashboard.css'), 'utf8');
   const review = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'review.css'), 'utf8');
+  const reading = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'reading-bar.css'), 'utf8');
+  const modal = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'card-modal.css'), 'utf8');
 
-  assert.match(dashboard, /--mf-bg:\s*#ffffff;/);
-  assert.match(dashboard, /--mf-surface-2:\s*#f6f8fa;/);
-  assert.match(dashboard, /--mf-ink:\s*#333333;/);
-  assert.match(dashboard, /--mf-accent:\s*#4183c4;/);
+  for (const [name, css] of [['dashboard.css', dashboard], ['review.css', review], ['reading-bar.css', reading], ['card-modal.css', modal]]) {
+    assert.match(css, /var\(--background-primary\)/, `${name} must use --background-primary`);
+    assert.match(css, /var\(--background-secondary\)/, `${name} must use --background-secondary`);
+    assert.match(css, /var\(--background-modifier-border\)/, `${name} must use --background-modifier-border`);
+    assert.match(css, /var\(--text-normal\)/, `${name} must use --text-normal`);
+    assert.match(css, /var\(--text-muted\)/, `${name} must use --text-muted`);
+    assert.match(css, /var\(--interactive-accent\)/, `${name} must use --interactive-accent`);
+    assert.doesNotMatch(css, /(?:linear|radial|conic)-gradient\s*\(/i, `${name} must not contain gradients`);
+    assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/i, `${name} must not contain hardcoded hex colors`);
+  }
+
   assert.match(dashboard, /body\.mf-theme-paper-ink \.mf-view/);
-  assert.match(dashboard, /--mf-bg:\s*#f5f1e8;/);
-
-  assert.match(review, /--mf-rv-bg:\s*#ffffff;/);
-  assert.match(review, /--mf-rv-ink:\s*#333333;/);
-  assert.match(review, /--mf-rv-accent:\s*#4183c4;/);
   assert.match(review, /body\.mf-theme-paper-ink \.mf-review-view/);
-  assert.match(review, /--mf-rv-bg:\s*#f5f1e8;/);
-
 });
 
 test('applyUiTheme defaults to typora-github, toggles paper-ink class, and coerces invalid values', () => {
