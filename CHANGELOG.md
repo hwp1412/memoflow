@@ -1,5 +1,25 @@
 # MemoFlow changelog
 
+## 1.1.0 — 2026-12-26
+
+V1 正式版：完成一轮精简、缺陷修复与核心能力补齐。
+
+### Added
+- 手动检查并更新插件：设置 → 关于与维护 →「检查更新」，读取固定仓库 GitHub latest Release；校验 `main.js` / `manifest.json` / 可选 `styles.css`，更新前备份到 `update-backup/`，失败自动回滚，成功后尝试重载插件。
+- PDF 选区摘录文本清洗（段内硬换行、英文连字符断词）与精准 `[[原PDF#page=N]]` 回链。
+- 文件树右键与命令面板「加入 MemoFlow 学习队列」：PDF 自动生成来源壳，现成 Markdown 原地写入身份与调度属性。
+- Source / Extract / Card 自定义 Markdown 模板，以及一键生成三个原生 Bases 预设视图。
+- 「恢复已忽略摘录」命令；忽略状态可恢复原 status 并清理忽略标记。
+- 标签驱动的自动发版工作流：构建、校验并自动创建 GitHub Release，附三件套产物。
+
+### Changed
+- 移除 EPUB / HTML 导入、Refine 历史、知识树、外部 Spaced Repetition 引擎等外围模块；内置 FSRS-5.1 成为唯一闪卡调度引擎。
+- 精简 Dashboard 与命令面板，保留核心学习流。
+- 修复完成阅读后 session.paths 残留、缺 PDF 提示误导、E_TOPIC_NOT_ACTIVE 误报、非法 priority 无诊断、子卡增删后六项卡片投影过期、制卡成功提示残留 Spaced Repetition 等问题。
+- 设置页精简并新增「关于与维护」分区。
+
+---
+
 ## 1.0.3 — 2026-12-01
 
 ### Fixed

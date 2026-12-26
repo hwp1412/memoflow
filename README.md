@@ -2,7 +2,7 @@
 
 MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidian 里运行的插件。它 fork 自 [Incremental Reading Toolkit 1.1.8](https://github.com/kja140/incremental-reading)（MIT），在其摘录、知识树与队列之上，用 **MF-US-1 统一阅读调度** 与 **内置 FSRS-5.1 闪卡引擎**（通过统一 `CardScheduler` 同时兼容可选 Spaced Repetition 模式）重建了阅读、制卡、复习与数据分析体验，并提供纸墨风的「今日学习」总览台。
 
-> 当前版本 **1.0.3**。作者：**三斤的多多 / DeepSeek**。自动化构建、静态门禁与 1,500+ 单元/集成测试已通过；本次集成后的桌面端与移动端实机验收正在隔离测试库清单中推进（见 [docs/ARCH-INTEGRATION-ACCEPTANCE.md](docs/ARCH-INTEGRATION-ACCEPTANCE.md) 与下方「平台」）。
+> 当前版本 **1.1.0**。作者：**三斤的多多 / DeepSeek**。自动化构建、静态门禁与 1,300+ 单元/集成测试已通过；本次集成后的桌面端与移动端实机验收正在隔离测试库清单中推进（见 [docs/ARCH-INTEGRATION-ACCEPTANCE.md](docs/ARCH-INTEGRATION-ACCEPTANCE.md) 与下方「平台」）。
 
 ## 安装
 
@@ -10,7 +10,7 @@ MemoFlow 是一个以 **SuperMemo 增量阅读工作流** 为目标、在 Obsidi
 2. 放入 Vault 的 `.obsidian/plugins/memoflow/`；
 3. 在 Obsidian「第三方插件」中启用 MemoFlow。
 
-更新时同样替换这三个文件（或通过 Obsidian 官方插件渠道更新）。插件不会自动从 GitHub 安装或覆盖文件。
+更新时也可在设置 → 关于与维护中点击「检查更新」，手动检查并安装最新 GitHub Release（会先备份到插件目录 `update-backup/`，失败自动回滚；插件不会在启动时自动更新）。也可以下载三件套手动替换。
 
 ## 升级与旧 Vault
 
