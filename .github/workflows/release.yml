@@ -3,6 +3,7 @@ name: Release MemoFlow
 on:
   push:
     tags:
+      - 'v*.*.*'
       - '*.*.*'
 
 permissions:
@@ -23,9 +24,14 @@ jobs:
       - run: npm run verify:memoflow
       - name: Verify tag matches manifest and built artifacts
         run: |
-          test "${GITHUB_REF_NAME}" = "$(node -p "require('./manifest.json').version")"
-          test "${GITHUB_REF_NAME}" = "$(node -p "require('./dist/memoflow/manifest.json').version")"
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          test "${TAG_VERSION}" = "$(node -p "require('./manifest.json').version")"
+          test "${TAG_VERSION}" = "$(node -p "require('./package.json').version")"
+          test "${TAG_VERSION}" = "$(node -p "require('./dist/memoflow/manifest.json').version")"
           test "memoflow" = "$(node -p "require('./dist/memoflow/manifest.json').id")"
+          test -s dist/memoflow/main.js
+          test -s dist/memoflow/manifest.json
+          test -s dist/memoflow/styles.css
       - name: Attest release assets
         uses: actions/attest@v4
         with:
@@ -33,12 +39,12 @@ jobs:
             dist/memoflow/main.js
             dist/memoflow/manifest.json
             dist/memoflow/styles.css
-      - name: Create draft release
+      - name: Create GitHub Release and upload the three plugin assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >-
-          gh release create "${GITHUB_REF_NAME}"
-          --draft
-          --generate-notes
-          --title "MemoFlow ${GITHUB_REF_NAME}"
-          dist/memoflow/main.js dist/memoflow/manifest.json dist/memoflow/styles.css
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "MemoFlow ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --latest \
+            dist/memoflow/main.js dist/memoflow/manifest.json dist/memoflow/styles.css

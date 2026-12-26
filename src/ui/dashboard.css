@@ -599,3 +599,10 @@ body.mf-theme-paper-ink .mf-view {
 .mf-bases-btn:hover {
   background: var(--background-modifier-hover);
 }
+
+/* Manual plugin update confirmation (Obsidian theme CSS variables only) */
+.mf-update-modal .mf-update-versions { font-size: var(--font-ui-large); font-weight: 600; color: var(--text-normal); }
+.mf-update-modal .mf-update-meta { color: var(--text-muted); font-size: var(--font-ui-small); margin-top: 4px; }
+.mf-update-modal .mf-update-notes-label { color: var(--text-normal); font-weight: 600; margin-top: 12px; }
+.mf-update-modal .mf-update-notes { max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin-top: 6px; padding: 8px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); background: var(--background-secondary); color: var(--text-normal); font-size: var(--font-ui-small); }
+.mf-update-modal .mf-update-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
