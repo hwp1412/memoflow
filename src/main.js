@@ -32,6 +32,7 @@ const priorityCore = require('./data/priority.js');
 const quickAdmit = require('./data/quick-admit.js');
 const markdownTemplates = require('./data/markdown-templates.js');
 const basesPresets = require('./data/bases-presets.js');
+const basesStudy = require('./data/bases-study.js');
 const cardCore = require('./data/card.js');
 const quickClozeCore = require('./data/quick-cloze.js');
 const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
@@ -52,6 +53,7 @@ class MemoFlowPlugin extends BasePlugin {
     this._pdfEventBusCleanups = new Map();
     this._autoAdmitInboxReady = false;
     this._autoAdmitInboxTimers = new Map();
+    this._mfBasesViewActions = new Map();
     this._activePdfCropCleanup = null;
     this._activeTopicSession = null;
     this._cardProjectionTimers = new Map();
@@ -163,6 +165,16 @@ class MemoFlowPlugin extends BasePlugin {
       id: 'memoflow-generate-bases-presets',
       name: '一键生成 MemoFlow Bases 预设视图',
       callback: () => this.generateBasesPresetFiles(),
+    });
+    this.addCommand({
+      id: 'memoflow-study-current-base',
+      name: '学习当前 Bases 视图',
+      callback: () => this.startBasesViewStudy(),
+    });
+    this.addCommand({
+      id: 'memoflow-open-bases-console',
+      name: '打开 MemoFlow 总控台（Bases）',
+      callback: () => this.openBasesConsole(),
     });
     this.addCommand({
       id: 'memoflow-state-diagnostics',
@@ -570,6 +582,11 @@ class MemoFlowPlugin extends BasePlugin {
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList?.remove?.('memoflow-hide-mf-properties');
     }
+    for (const [view, action] of this._mfBasesViewActions?.entries?.() || []) {
+      try { action?.remove?.(); } catch { /* ignore cleanup error */ }
+      if (view?.__mfBasesStudyAction === action) view.__mfBasesStudyAction = null;
+    }
+    this._mfBasesViewActions?.clear?.();
     this.app.workspace.detachLeavesOfType(REVIEW_VIEW_TYPE);
     this._closeReadingPopover?.();
     for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
@@ -939,6 +956,126 @@ class MemoFlowPlugin extends BasePlugin {
     return { created, skipped: plan.skipped };
   }
 
+  _isBasesView(view) {
+    if (!view) return false;
+    try {
+      if (typeof view.getViewType === 'function' && view.getViewType() === 'bases') return true;
+    } catch { /* fall back to the file extension */ }
+    if (view.viewType === 'bases') return true;
+    return view.file?.extension === 'base';
+  }
+
+  _collectBasesViews() {
+    const views = [];
+    const seen = new Set();
+    const add = view => {
+      if (!view || seen.has(view) || !this._isBasesView(view)) return;
+      seen.add(view);
+      views.push(view);
+    };
+    const ws = this.app?.workspace;
+    if (!ws) return views;
+    try { for (const leaf of ws.getLeavesOfType?.('bases') || []) add(leaf?.view); } catch { /* ignore */ }
+    try { if (typeof ws.iterateAllLeaves === 'function') ws.iterateAllLeaves(leaf => add(leaf?.view)); } catch { /* ignore */ }
+    try { add(ws.activeLeaf?.view); } catch { /* ignore */ }
+    if (!views.length) {
+      try { for (const leaf of ws.getLeavesOfType?.('markdown') || []) add(leaf?.view); } catch { /* ignore */ }
+    }
+    return views;
+  }
+
+  _findActiveBasesView(viewOverride = null) {
+    if (viewOverride) return viewOverride;
+    const ws = this.app?.workspace;
+    if (!ws) return null;
+    const candidates = [];
+    try { if (ws.activeLeaf?.view) candidates.push(ws.activeLeaf.view); } catch { /* ignore */ }
+    try {
+      if (typeof ws.getActiveViewOfType === 'function') {
+        const view = ws.getActiveViewOfType();
+        if (view) candidates.push(view);
+      }
+    } catch { /* the real API needs a view class; activeLeaf above is primary */ }
+    try {
+      if (typeof ws.getMostRecentLeaf === 'function') {
+        const leaf = ws.getMostRecentLeaf();
+        if (leaf?.view) candidates.push(leaf.view);
+      }
+    } catch { /* ignore */ }
+    for (const view of candidates) if (this._isBasesView(view)) return view;
+    try {
+      const activeFile = (typeof ws.getActiveFile === 'function' ? ws.getActiveFile() : null) || ws.activeFile || null;
+      if (activeFile?.extension === 'base') {
+        const views = this._collectBasesViews();
+        return views.find(view => view.file?.path === activeFile.path) || views[0] || null;
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  _basesViewTitle(view) {
+    let displayName = null;
+    try { displayName = typeof view?.getDisplayText === 'function' ? view.getDisplayText() : null; } catch { displayName = null; }
+    const candidates = [
+      view?.controller?.viewName,
+      view?.controller?.view?.name,
+      view?.queryController?.viewName,
+      view?.viewName,
+      view?.name,
+      displayName,
+      view?.file?.basename,
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+    }
+    return '';
+  }
+
+  async startBasesViewStudy(viewOverride = null) {
+    const view = this._findActiveBasesView(viewOverride);
+    if (!view) {
+      new Notice('请先打开一个 Bases 视图，再点击「学习当前 Bases 视图」。', 6000);
+      return [];
+    }
+    const paths = basesStudy.extractPathsFromBaseView(view, this.app);
+    if (!paths.length) {
+      new Notice('当前 Bases 视图里没有可学习的 MemoFlow 条目（type 为 source / extract / card，且未被 dismissed）。', 6000);
+      return [];
+    }
+    const viewTitle = this._basesViewTitle(view) || 'Bases 视图';
+    await this.buildSubsetSession(paths, { openFirst: true, label: viewTitle });
+    return paths;
+  }
+
+  async openBasesConsole() {
+    const name = basesPresets.BASES_CONSOLE_FILE_NAME || 'MemoFlow 总控台.base';
+    let file = this.app.vault.getAbstractFileByPath(name);
+    if (!file) {
+      const preset = basesPresets.BASES_PRESET_FILES.find(entry => entry.name === name);
+      if (!preset) {
+        new Notice('找不到 MemoFlow 总控台预设。', 6000);
+        return null;
+      }
+      try {
+        file = await this.app.vault.create(name, preset.content);
+      } catch (error) {
+        console.error('[MemoFlow] could not create Bases console', error);
+        new Notice(`创建 MemoFlow 总控台失败：${error.message || '未知错误'}`, 7000);
+        return null;
+      }
+    }
+    try {
+      const leaf = this.app.workspace.getLeaf('tab');
+      if (!leaf || typeof leaf.openFile !== 'function') throw new Error('无法打开新标签页');
+      await leaf.openFile(file, { active: true });
+      return file;
+    } catch (error) {
+      console.error('[MemoFlow] could not open Bases console', error);
+      new Notice(`打开 MemoFlow 总控台失败：${error.message || '未知错误'}`, 7000);
+      return null;
+    }
+  }
+
   _templateTimeString() {
     const now = new Date();
     return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -1141,6 +1278,9 @@ class MemoFlowPlugin extends BasePlugin {
         case 'start-session':
           await this.buildSessionQueue({ openFirst: true });
           return;
+        case 'open-bases-console':
+          await this.openBasesConsole();
+          return;
         case 'review-card':
           if (fm.type === 'card') {
             if (typeof this.reviewCardsInNote === 'function') await this.reviewCardsInNote(file);
@@ -1342,6 +1482,11 @@ class MemoFlowPlugin extends BasePlugin {
       add('打开 MemoFlow 总览', 'dashboard');
     }
 
+    if (!delayOnly) {
+      separator();
+      add('打开 MemoFlow 总控台（Bases）', 'open-bases-console');
+    }
+
     document.body.appendChild(popover);
     const target = event?.currentTarget || event?.target;
     const rect = target && typeof target.getBoundingClientRect === 'function' ? target.getBoundingClientRect() : null;
@@ -1516,6 +1661,7 @@ class MemoFlowPlugin extends BasePlugin {
         contentEl.prepend(this._buildReadingBar(file, fm, info));
       }
       this._syncReadingHeaderActions();
+      this._syncBasesViewActions();
       this._syncPdfHeaderActions();
     } catch (error) {
       console.error('[MemoFlow] could not sync reading surface', error);
@@ -1538,6 +1684,35 @@ class MemoFlowPlugin extends BasePlugin {
       }
     } catch (error) {
       console.error('[MemoFlow] could not sync reading header action', error);
+    }
+  }
+
+  _syncBasesViewActions() {
+    try {
+      if (!this._mfBasesViewActions) this._mfBasesViewActions = new Map();
+      const views = this._collectBasesViews();
+      const current = new Set(views);
+      for (const view of views) {
+        if (!view || typeof view.addAction !== 'function') continue;
+        if (this._mfBasesViewActions.has(view)) continue;
+        if (view.__mfBasesStudyAction) {
+          this._mfBasesViewActions.set(view, view.__mfBasesStudyAction);
+          continue;
+        }
+        const action = view.addAction('play', '学习当前 Bases 视图', () => {
+          void this.startBasesViewStudy(view);
+        });
+        view.__mfBasesStudyAction = action;
+        this._mfBasesViewActions.set(view, action);
+      }
+      for (const [view, action] of [...this._mfBasesViewActions.entries()]) {
+        if (current.has(view)) continue;
+        try { action?.remove?.(); } catch { /* ignore cleanup error */ }
+        if (view?.__mfBasesStudyAction === action) view.__mfBasesStudyAction = null;
+        this._mfBasesViewActions.delete(view);
+      }
+    } catch (error) {
+      console.error('[MemoFlow] could not sync Bases view action', error);
     }
   }
 
