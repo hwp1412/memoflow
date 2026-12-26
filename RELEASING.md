@@ -29,8 +29,8 @@ MemoFlow 是独立 Obsidian 插件（id `memoflow`）。发布产物只有三个
    git tag -a 1.0.3 -m "MemoFlow 1.0.3"
    git push personal 1.0.3
    ```
-2. 推送 tag 会触发 `.github/workflows/release.yml`，自动执行构建、校验、资产签名（attestation），并以 `dist/memoflow/{main.js,manifest.json,styles.css}` 创建 GitHub Draft Release。
-3. 在 GitHub Releases 页面补充 `CHANGELOG.md` 中对应版本的发布说明（注明已知限制，如旧格式 Vault 升级与移动端验收状态），核对无误后手动发布。
+2. 推送 tag（`1.0.4` 或 `v1.0.4` 均可）会触发 `.github/workflows/release.yml`，自动安装依赖、`npm run verify:memoflow` 构建并校验三件套，然后**自动创建 GitHub Release** 并上传 `dist/memoflow/{main.js,manifest.json,styles.css}`。
+3. Release 说明由 GitHub 自动生成；如需补充 `CHANGELOG.md` 的已知限制，请在发布后编辑 Release Notes。
 4. 不要用 `main` 分支未发布代码冒充正式版本；不要附带 `--e2e` 测试构建。
 
 ## 发布后核对

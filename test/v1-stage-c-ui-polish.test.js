@@ -314,7 +314,7 @@ test('Stage C reading bar and PDF bar render slim controls, mod-cta primary butt
   }
 });
 
-test('Stage C closure: settings tab has exactly 4 clean V1 sections and user guide covers 4 V1 steps', () => {
+test('Stage C closure: settings tab has 5 V1 sections (incl. About & maintenance) and user guide covers 4 V1 steps', () => {
   const headings = [];
   const names = [];
   class FakeEl {
@@ -364,7 +364,7 @@ test('Stage C closure: settings tab has exactly 4 clean V1 sections and user gui
   );
   const tab = new MemoFlowSettingTab({}, { settings: {}, saveSettings() {} });
   tab.display();
-  assert.deepEqual(settingHeadings, ['日常学习流', '内置 FSRS 卡片', '目录与自定义模板', '原生联动与诊断']);
+  assert.deepEqual(settingHeadings, ['日常学习流', '内置 FSRS 卡片', '目录与自定义模板', '原生联动与诊断', '关于与维护']);
   assert.ok(settingNames.includes('目标留存率（desired_retention）'));
   assert.ok(settingNames.includes('顽固错题阈值（leech_threshold）'));
 

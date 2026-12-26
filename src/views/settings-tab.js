@@ -1,6 +1,7 @@
 'use strict';
 
-const { PluginSettingTab, Setting } = require('obsidian');
+const { PluginSettingTab, Setting, Notice } = require('obsidian');
+const { createPluginUpdater, tryReloadPlugin } = require('../core/plugin-updater.js');
 
 const PATH_DEFAULTS = {
   sources: 'Sources/Incremental Reading/Sources',
@@ -30,6 +31,7 @@ class MemoFlowSettingTab extends PluginSettingTab {
     this._fsrsCards(containerEl);
     this._pathsAndTemplates(containerEl);
     this._integrationAndDiagnostics(containerEl);
+    this._aboutAndMaintenance(containerEl);
   }
 
   _ensureSectionObj(key, defaults = {}) {
@@ -236,6 +238,73 @@ class MemoFlowSettingTab extends PluginSettingTab {
         save();
       }));
   }
+  _aboutAndMaintenance(root) {
+    const section = root.createDiv({ cls: 'ir-settings-section' });
+    new Setting(section).setName('关于与维护').setHeading();
+    const currentVersion = this.plugin.manifest?.version || '未知';
+    new Setting(section)
+      .setName('当前版本')
+      .setDesc(`MemoFlow v${currentVersion} · 仅在点击「检查更新」后读取 GitHub Releases；不会在启动时自动检查或安装。`)
+      .addButton(button => button
+        .setButtonText('检查更新')
+        .onClick(() => { void this._checkForPluginUpdate(button); }));
+  }
+
+  async _checkForPluginUpdate(button) {
+    if (this._pluginUpdateChecking) return null;
+    this._pluginUpdateChecking = true;
+    if (button?.setDisabled) button.setDisabled(true);
+    try {
+      const updater = createPluginUpdater({
+        app: this.app,
+        manifest: this.plugin.manifest || { id: 'memoflow', version: '0.0.0' },
+      });
+      const result = await updater.checkForUpdate();
+      if (result.state === 'latest') {
+        new Notice('已是最新版本');
+        return result;
+      }
+      if (result.state === 'no-release') {
+        new Notice('还没有可用的 MemoFlow Release。');
+        return result;
+      }
+      if (result.state !== 'update') {
+        new Notice(`检查更新失败：${result.message || '未知错误'}`);
+        return result;
+      }
+
+      // Lazy-load the modal so settings-tab-only unit mocks (without Modal)
+      // can still load and inspect the settings sections.
+      const { MemoFlowUpdateModal } = require('./plugin-update-modal.js');
+      const modal = new MemoFlowUpdateModal(this.app, {
+        currentVersion: result.currentVersion,
+        release: result.release,
+        onConfirm: async () => {
+          const update = await updater.installUpdate(result.release);
+          if (!update.ok) {
+            new Notice(`更新失败：${update.message || '未知错误'}`, 10000);
+            return update;
+          }
+          new Notice(`更新成功：v${result.currentVersion} → v${result.latestVersion}`, 6000);
+          const reloaded = await tryReloadPlugin(this.app, this.plugin.manifest?.id || 'memoflow');
+          if (!reloaded) {
+            new Notice('插件已更新，但自动重载失败。请手动重启 Obsidian 使新版本生效。', 10000);
+          }
+          return update;
+        },
+      });
+      modal.open();
+      return result;
+    } catch (error) {
+      console.error('[MemoFlow] manual update check failed', error);
+      new Notice(`检查更新失败：${(error && error.message) || '未知错误'}`);
+      return null;
+    } finally {
+      this._pluginUpdateChecking = false;
+      if (button?.setDisabled) button.setDisabled(false);
+    }
+  }
+
 }
 
 module.exports = { MemoFlowSettingTab, PATH_DEFAULTS };
