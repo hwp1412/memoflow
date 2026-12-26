@@ -1,6 +1,6 @@
 'use strict';
 
-const { Platform, Notice, MarkdownView, TFile } = require('obsidian');
+const { Platform, Notice, MarkdownView, TFile, setIcon } = require('obsidian');
 const BasePlugin = require('../main.js');
 const dateCore = require('../date-core.js');
 const hierarchy = require('./data/hierarchy.js');
@@ -1311,46 +1311,35 @@ class MemoFlowPlugin extends BasePlugin {
       add('延后 3 天', 'postpone', { days: 3 });
       add('延后 7 天', 'postpone', { days: 7 });
     } else if (fm.type === 'card') {
-      if (session) add('下一项', 'skip', null, 'is-primary');
-      else add('开始今日学习', 'start-session', null, 'is-primary');
-      add('复习此卡', 'review-card');
+      // The card bar already exposes review + next; the overflow menu keeps
+      // only low-frequency entry points.
+      if (!session) add('开始今日学习', 'start-session');
+      separator();
+      add('打开 MemoFlow 总览', 'dashboard');
+    } else if (this.app.workspace.getActiveFile()?.extension === 'pdf') {
+      if (!session) add('开始今日学习', 'start-session');
+      add('剪贴摘录（平板兜底）', 'clipboard-extract');
+      add('从 PDF 目录自动拆章', 'split-pdf-toc');
+      separator();
+      add('手动排期…', 'schedule');
+      add('延后 1 天', 'postpone', { days: 1 });
+      add('延后 3 天', 'postpone', { days: 3 });
+      add('延后 7 天', 'postpone', { days: 7 });
+      add('移出队列', 'dismiss');
+      add('仅标记完成', 'mark-done');
       separator();
       add('打开 MemoFlow 总览', 'dashboard');
     } else {
-      const isPdf = this.app.workspace.getActiveFile()?.extension === 'pdf';
-      if (isPdf) {
-        if (!session) add('开始今日学习', 'start-session', null, 'is-primary');
-        add('剪贴摘录（平板兜底）', 'clipboard-extract');
-        add('从 PDF 目录自动拆章', 'split-pdf-toc');
-        separator();
-        add('手动排期…', 'schedule');
-        add('延后 1 天', 'postpone', { days: 1 });
-        add('延后 3 天', 'postpone', { days: 3 });
-        add('延后 7 天', 'postpone', { days: 7 });
-        add('移出队列', 'dismiss');
-        add('仅标记完成', 'mark-done');
-        separator();
-        add('打开 MemoFlow 总览', 'dashboard');
-      } else {
-        if (session) {
-          add('评阅并下一项', 'grade', null, 'is-primary');
-          add('跳过（保留在队列）', 'skip');
-        } else {
-          add('开始今日学习', 'start-session', null, 'is-primary');
-        }
-        add('原地一键挖空制卡', 'quick-cloze');
-        add('从当前摘录制卡', 'create-card');
-        separator();
-        add('设置优先级…', 'priority');
-        add('手动排期…', 'schedule');
-        add('延后 1 天', 'postpone', { days: 1 });
-        add('延后 3 天', 'postpone', { days: 3 });
-        add('延后 7 天', 'postpone', { days: 7 });
-        add('移出队列', 'dismiss');
-        add('仅标记完成', 'mark-done');
-        separator();
-        add('打开 MemoFlow 总览', 'dashboard');
-      }
+      if (!session) add('开始今日学习', 'start-session');
+      separator();
+      add('手动排期…', 'schedule');
+      add('延后 1 天', 'postpone', { days: 1 });
+      add('延后 3 天', 'postpone', { days: 3 });
+      add('延后 7 天', 'postpone', { days: 7 });
+      add('移出队列', 'dismiss');
+      if (fm.type !== 'extract') add('仅标记完成', 'mark-done');
+      separator();
+      add('打开 MemoFlow 总览', 'dashboard');
     }
 
     document.body.appendChild(popover);
@@ -1378,6 +1367,21 @@ class MemoFlowPlugin extends BasePlugin {
     }, 0);
   }
 
+  _applyBarIcon(button, iconName) {
+    if (button?.dataset) button.dataset.icon = iconName;
+    button.setAttribute?.('data-icon', iconName);
+    if (typeof setIcon === 'function') {
+      try {
+        setIcon(button, iconName);
+        return;
+      } catch (error) {
+        console.warn('[MemoFlow] could not render bar icon', iconName, error);
+      }
+    }
+    // Unit-test / older-host fallback: keep the button safe and label-led.
+    button.textContent = '';
+  }
+
   _buildReadingBar(file, fm, info) {
     const bar = document.createElement('div');
     bar.className = 'mf-reading-bar';
@@ -1386,15 +1390,12 @@ class MemoFlowPlugin extends BasePlugin {
 
     const main = document.createElement('div');
     main.className = 'mf-rb-main';
-    const label = document.createElement('span');
-    label.className = 'mf-rb-label';
-    label.textContent = info.standalone ? '独立阅读' : `${info.index} / ${info.total}`;
-    const sep = document.createElement('span');
-    sep.className = 'mf-rb-sep';
-    const type = document.createElement('span');
-    type.className = 'mf-rb-type mf-stage';
-    type.textContent = fm.type === 'source' ? '阅读' : (fm.type === 'card' ? '卡片' : '摘录');
-    main.append(label, sep, type);
+    if (!info.standalone) {
+      const label = document.createElement('span');
+      label.className = 'mf-rb-label';
+      label.textContent = `${info.index} / ${info.total}`;
+      main.appendChild(label);
+    }
 
     if (fm.type !== 'card') {
       const priorityDiagnostic = priorityCore.diagnosePriority(fm.priority);
@@ -1403,6 +1404,8 @@ class MemoFlowPlugin extends BasePlugin {
       priority.className = 'mf-rb-priority';
       priority.textContent = priorityDiagnostic.valid ? `P${priorityDiagnostic.normalized}` : 'P?';
       priority.title = priorityDiagnostic.valid ? '设置优先级' : priorityDiagnostic.message;
+      priority.setAttribute?.('aria-label', priorityDiagnostic.valid ? '设置优先级' : '优先级无效');
+      priority.setAttribute?.('data-tooltip-position', 'bottom');
       if (!priorityDiagnostic.valid) {
         // MF-QA-07: non-blocking micro-badge; never rewrite the stored value here.
         priority.classList.add('is-invalid');
@@ -1430,6 +1433,8 @@ class MemoFlowPlugin extends BasePlugin {
       const current = Number(fm.read_point) || 1;
       page.textContent = `p.${current}${fm.total_pages ? ` / ${fm.total_pages}` : ''}`;
       page.title = '打开 PDF 阅读点';
+      page.setAttribute?.('aria-label', '打开 PDF 阅读点');
+      page.setAttribute?.('data-tooltip-position', 'bottom');
       page.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -1441,48 +1446,46 @@ class MemoFlowPlugin extends BasePlugin {
     const actions = document.createElement('div');
     actions.className = 'mf-rb-actions';
 
-    const addButton = (text, action = null, variant = '', data = null) => {
+    const addIconButton = (icon, action, ariaLabel, { primary = false, data = null, onClick = null } = {}) => {
       const button = document.createElement('button');
       button.type = 'button';
-      const isPrimary = variant.split(/\s+/).includes('is-primary');
-      button.className = `mf-rb-btn${variant ? ` ${variant}` : ''}${isPrimary ? ' mod-cta' : ''}`;
-      button.textContent = text;
-      if (action) {
-        button.addEventListener('click', event => {
-          event.preventDefault();
-          event.stopPropagation();
-          this._runReadingAction(action, file, data || {});
-        });
+      button.className = `mf-rb-btn${primary ? ' is-primary' : ''}`;
+      if (button.dataset) {
+        button.dataset.mfAction = action;
+        button.dataset.tooltipPosition = 'bottom';
       }
+      button.setAttribute?.('data-mf-action', action);
+      button.setAttribute?.('aria-label', ariaLabel);
+      button.setAttribute?.('data-tooltip-position', 'bottom');
+      button.ariaLabel = ariaLabel;
+      this._applyBarIcon(button, icon);
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (onClick) onClick(event);
+        else this._runReadingAction(action, file, data || {});
+      });
       actions.appendChild(button);
       return button;
     };
 
     if (fm.type === 'card') {
-      addButton('下一项', 'skip', 'is-primary');
-      addButton('复习此卡', 'review-card');
-      const cardDisabled = (text, title) => {
-        const button = addButton(text);
-        button.disabled = true;
-        button.classList.add('is-disabled');
-        button.title = title;
-      };
-      cardDisabled('制卡', '问答卡片不适用；请在摘录/来源中制卡');
-      cardDisabled('完成', '问答卡片由内置 FSRS 评分');
+      addIconButton('layers', 'review-card', '复习此卡');
+      addIconButton('arrow-right', 'skip', '下一步', { primary: true });
     } else {
-      addButton('剪贴摘录', 'clipboard-extract', '', '复制文字后在当前 Source/Extract 下生成子摘录（多级摘录）');
-      const quickClozeBtn = addButton('一键挖空', 'quick-cloze');
-      quickClozeBtn.title = '选中正文词句后原地一键生成 Cloze 填空卡（不弹窗、不离开当前笔记）';
+      addIconButton('scissors', 'clipboard-extract', '摘录');
+      const quickClozeBtn = addIconButton('brackets', 'quick-cloze', '一键挖空');
       quickClozeBtn.addEventListener('mousedown', event => event.preventDefault());
-      if (fm.type === 'extract') addButton('标记完成', 'mark-done');
-      addButton('跳过', 'skip');
-      addButton('评阅并下一项', 'grade', 'is-primary');
-      const more = addButton('···', null, 'is-subtle');
-      more.title = '更多操作（制卡、延后、移出队列）';
-      more.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        this._openReadingPopover(event, file);
+      addIconButton('square-plus', 'create-card', '制卡');
+      if (fm.type === 'extract') addIconButton('check', 'mark-done', '标记完成');
+      const sep = document.createElement('span');
+      sep.className = 'mf-bar-sep';
+      sep.setAttribute?.('aria-hidden', 'true');
+      actions.appendChild(sep);
+      addIconButton('skip-forward', 'skip', '跳过');
+      addIconButton('arrow-right', 'grade', '下一步', { primary: true });
+      addIconButton('more-horizontal', 'more', '更多操作', {
+        onClick: event => this._openReadingPopover(event, file),
       });
     }
 
@@ -1673,10 +1676,6 @@ class MemoFlowPlugin extends BasePlugin {
     const bar = document.createElement('div');
     bar.className = 'mf-pdf-bar';
     bar.dataset.path = file.path;
-    const stage = document.createElement('span');
-    stage.className = 'mf-pdf-stage mf-stage';
-    stage.textContent = '阅读';
-    bar.appendChild(stage);
 
     const priorityDiagnostic = priorityCore.diagnosePriority(fm.priority);
     const priority = document.createElement('button');
@@ -1684,14 +1683,11 @@ class MemoFlowPlugin extends BasePlugin {
     priority.className = 'mf-rb-priority';
     priority.textContent = priorityDiagnostic.valid ? `P${priorityDiagnostic.normalized}` : 'P?';
     priority.title = priorityDiagnostic.valid ? '设置优先级' : priorityDiagnostic.message;
+    priority.setAttribute?.('aria-label', priorityDiagnostic.valid ? '设置优先级' : '优先级无效');
+    priority.setAttribute?.('data-tooltip-position', 'bottom');
     if (!priorityDiagnostic.valid) {
       priority.classList.add('is-invalid');
       this._recordPriorityDiagnostic(file, priorityDiagnostic);
-      const warning = document.createElement('span');
-      warning.className = 'mf-rb-warning';
-      warning.textContent = 'P 无效';
-      warning.title = `priority 无效：${String(fm.priority)}（已保留原值）\n${priorityDiagnostic.message}`;
-      bar.appendChild(warning);
     } else {
       this._clearPriorityDiagnostic(file.path);
     }
@@ -1701,45 +1697,64 @@ class MemoFlowPlugin extends BasePlugin {
       this.openPriorityDialog(file);
     });
     bar.appendChild(priority);
+    if (!priorityDiagnostic.valid) {
+      const warning = document.createElement('span');
+      warning.className = 'mf-rb-warning';
+      warning.textContent = 'P 无效';
+      warning.title = `priority 无效：${String(fm.priority)}（已保留原值）\n${priorityDiagnostic.message}`;
+      bar.appendChild(warning);
+    }
+
+    const pageNumber = Number(pdfPage.currentPageNumber(view));
+    const currentPage = pageNumber > 0 ? pageNumber : (Number(fm.read_point) > 0 ? Number(fm.read_point) : null);
+    const totalPages = Number(fm.total_pages) > 0 ? Number(fm.total_pages) : null;
+    if (currentPage) {
+      const page = document.createElement('span');
+      page.className = 'mf-pdf-page mf-rb-page';
+      page.textContent = `p.${currentPage}${totalPages ? ` / ${totalPages}` : ''}`;
+      bar.appendChild(page);
+    }
 
     const spacer = document.createElement('span');
     spacer.className = 'mf-pdf-spacer';
     bar.appendChild(spacer);
 
-    const addButton = (label, action, { primary = false, disabled = false, title = '', preserveSelection = false } = {}) => {
+    const addIconButton = (icon, action, ariaLabel, { primary = false, preserveSelection = false } = {}) => {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = `mf-pdf-btn${primary ? ' is-primary mod-cta' : ''}`;
-      if (button.dataset) button.dataset.mfAction = action;
-      button.textContent = label;
-      if (title) button.title = title;
-      button.disabled = disabled;
-      if (!disabled) {
-        if (preserveSelection) {
-          button.addEventListener('mousedown', event => event.preventDefault());
-        }
-        button.addEventListener('click', event => {
-          if (action === 'more') this.openReadingActionMenu(event, file);
-          else this._runReadingAction(action, file);
-        });
+      button.className = `mf-pdf-btn${primary ? ' is-primary' : ''}`;
+      if (button.dataset) {
+        button.dataset.mfAction = action;
+        button.dataset.tooltipPosition = 'bottom';
       }
+      button.setAttribute?.('data-mf-action', action);
+      button.setAttribute?.('aria-label', ariaLabel);
+      button.setAttribute?.('data-tooltip-position', 'bottom');
+      button.ariaLabel = ariaLabel;
+      this._applyBarIcon(button, icon);
+      if (preserveSelection) button.addEventListener('mousedown', event => event.preventDefault());
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (action === 'more') this.openReadingActionMenu(event, file);
+        else this._runReadingAction(action, file);
+      });
       bar.appendChild(button);
       return button;
     };
 
-    const extractBtn = addButton('选区摘录', 'pdf-selection-extract', {
-      preserveSelection: true,
-      title: '选中 PDF 文字后直接点此生成摘录；未选中时自动回退为剪贴摘录',
-    });
+    const extractBtn = addIconButton('scissors', 'pdf-selection-extract', '选区摘录', { preserveSelection: true });
     extractBtn.addEventListener('mousedown', () => {
       this._cachePdfSelectionFromView?.(view, view?.file);
     });
-    addButton('框选截图', 'pdf-region-extract', {
-      title: '进入框选模式，在 PDF 页面拖动截取图表/公式并保存为摘录',
-    });
-    addButton('跳过', 'skip');
-    addButton(fm.type === 'extract' ? '评阅并下一项' : '完成阅读', 'complete', { primary: true });
-    addButton('···', 'more', { title: '更多阅读操作' });
+    addIconButton('crop', 'pdf-region-extract', '框选截图');
+    const sep = document.createElement('span');
+    sep.className = 'mf-bar-sep';
+    sep.setAttribute?.('aria-hidden', 'true');
+    bar.appendChild(sep);
+    addIconButton('skip-forward', 'skip', '跳过');
+    addIconButton('arrow-right', 'complete', '下一步', { primary: true });
+    addIconButton('more-horizontal', 'more', '更多操作');
     return bar;
   }
 

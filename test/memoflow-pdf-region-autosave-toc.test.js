@@ -182,7 +182,7 @@ test('src/main.js wires PDF region crop, read_point auto-save, and TOC split beh
   assert.match(SRC_MAIN, /id: 'memoflow-pdf-region-extract'/);
   assert.equal(SRC_MAIN.includes("id: 'memoflow-split-pdf-toc'"), false);
   assert.match(SRC_MAIN, /splitPdfByToc\(/);
-  assert.match(SRC_MAIN, /addButton\('框选截图', 'pdf-region-extract'/);
+  assert.match(SRC_MAIN, /addIconButton\('crop', 'pdf-region-extract', '框选截图'\)/);
   assert.match(READING_CSS, /\.mf-pdf-crop-marquee/);
   assert.match(READING_CSS, /\.mf-pdf-toc-textarea/);
 

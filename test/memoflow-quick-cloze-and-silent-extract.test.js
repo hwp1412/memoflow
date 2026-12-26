@@ -166,7 +166,7 @@ test('findUniqueSelectionOffsets searches only body and rejects empty, multiline
 
 test('src/main.js wires silent_extract and quickCloze behavior properly', async () => {
   assert.match(SRC_MAIN, /id: 'memoflow-quick-cloze'/);
-  assert.match(SRC_MAIN, /addButton\('一键挖空', 'quick-cloze'\)/);
+  assert.match(SRC_MAIN, /addIconButton\('brackets', 'quick-cloze', '一键挖空'\)/);
   assert.match(SRC_MAIN, /quickClozeBtn\.addEventListener\('mousedown', event => event\.preventDefault\(\)\)/);
   assert.match(SRC_MAIN, /this\.createTimestampExtract\(\{ fromSelection: true, open: !this\._isSilentExtractEnabled\(\) \}\)/);
 

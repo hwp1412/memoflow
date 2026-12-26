@@ -160,8 +160,8 @@ test('extract reading action grades via _gradeTopic instead of marking done, whi
 });
 
 test('reading bar, review view, commands, and advanced menu expose grade/complete split and Mercy undo', () => {
-  assert.match(SRC_MAIN, /addButton\('评阅并下一项', 'grade', 'is-primary'\)/);
-  assert.match(SRC_MAIN, /if \(fm\.type === 'extract'\) addButton\('标记完成', 'mark-done'\)/);
+  assert.match(SRC_MAIN, /addIconButton\('arrow-right', 'grade', '下一步', \{ primary: true \}\)/);
+  assert.match(SRC_MAIN, /if \(fm\.type === 'extract'\) addIconButton\('check', 'mark-done', '标记完成'\)/);
   assert.match(SRC_MAIN, /id: 'memoflow-undo-mercy'/);
   assert.match(SRC_MAIN, /撤销上次过载处理（Mercy）/);
   assert.match(REVIEW_VIEW, /this\._actionButton\('评阅并下一项'/);
