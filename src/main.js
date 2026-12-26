@@ -48,6 +48,8 @@ class MemoFlowPlugin extends BasePlugin {
     await super.onload();
     this._pdfHighlightObservers = new Map();
     this._pdfHighlightTimers = new Map();
+    this._pdfSelectionCleanups = new Map();
+    this._lastPdfSelection = null;
     this._pdfPageSaveTimers = new Map();
     this._pdfEventBusCleanups = new Map();
     this._activePdfCropCleanup = null;
@@ -555,6 +557,13 @@ class MemoFlowPlugin extends BasePlugin {
       }
       this._pdfHighlightObservers.clear();
     }
+    if (this._pdfSelectionCleanups) {
+      for (const entry of this._pdfSelectionCleanups.values()) {
+        try { entry?.cleanup?.(); } catch { /* ignore cleanup error */ }
+      }
+      this._pdfSelectionCleanups.clear();
+    }
+    this._lastPdfSelection = null;
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList?.remove?.('mf-theme-paper-ink');
       if (document.body.dataset) delete document.body.dataset.mfTheme;
@@ -1259,7 +1268,6 @@ class MemoFlowPlugin extends BasePlugin {
         add('开始今日学习', 'start-session', null, 'is-primary');
       }
       if (this.app.workspace.getActiveFile()?.extension === 'pdf') {
-        add('选区摘录并高亮', 'pdf-selection-extract');
         add('框选区域截图摘录', 'pdf-region-extract');
         add('剪贴摘录（平板兜底）', 'clipboard-extract');
         add('从 PDF 目录自动拆章', 'split-pdf-toc');
@@ -1468,11 +1476,14 @@ class MemoFlowPlugin extends BasePlugin {
 
   _syncPdfHeaderActions() {
     try {
+      const activePdfPaths = new Set();
       for (const leaf of this.app.workspace.getLeavesOfType('pdf')) {
         const view = leaf.view;
         const contentEl = view?.contentEl;
         const pdfFile = view?.file;
         if (!contentEl || !pdfFile || pdfFile.extension !== 'pdf') continue;
+        activePdfPaths.add(pdfFile.path);
+        this._attachPdfSelectionCache(view, pdfFile);
         contentEl.querySelector(':scope > .mf-pdf-bar')?.remove();
         const source = this._findSourceForPdf(pdfFile);
         if (!source) continue;
@@ -1485,10 +1496,109 @@ class MemoFlowPlugin extends BasePlugin {
         const toolbar = contentEl.querySelector(':scope > .pdf-toolbar');
         contentEl.insertBefore(bar, toolbar?.nextSibling || contentEl.firstChild);
       }
+      if (this._pdfSelectionCleanups) {
+        for (const [pdfPath, entry] of this._pdfSelectionCleanups.entries()) {
+          if (!activePdfPaths.has(pdfPath)) {
+            try { entry?.cleanup?.(); } catch { /* ignore cleanup error */ }
+            this._pdfSelectionCleanups.delete(pdfPath);
+          }
+        }
+      }
       this._syncPdfHighlights();
     } catch (error) {
       console.error('[MemoFlow] could not sync PDF reading actions', error);
     }
+  }
+
+  _cachePdfSelectionFromView(view, pdfFile = view?.file) {
+    if (!view) return null;
+    const contentEl = view.contentEl;
+    const win = contentEl?.ownerDocument?.defaultView || globalThis.window;
+    const pdfPath = pdfFile?.path || view?.file?.path || null;
+
+    const captured = pdfHighlight.capturePdfSelection(view, win);
+    if (captured && captured.text) {
+      const cached = {
+        pdfPath,
+        page: captured.page || pdfPage.currentPageNumber(view) || null,
+        text: captured.text,
+        selection: captured.selection || null,
+        rects: Array.isArray(captured.rects) ? captured.rects : [],
+        capturedAt: Date.now(),
+      };
+      this._lastPdfSelection = cached;
+      return cached;
+    }
+
+    const sel = win?.getSelection?.();
+    if (!sel || sel.isCollapsed || (typeof sel.rangeCount === 'number' && sel.rangeCount === 0)) return null;
+    const text = String(sel.toString?.() || '').trim();
+    if (!text) return null;
+
+    let range = null;
+    try {
+      range = sel.getRangeAt?.(0) || null;
+    } catch {
+      range = null;
+    }
+    const anchor = range?.commonAncestorContainer || range?.startContainer || sel.anchorNode || null;
+    const anchorEl = anchor?.nodeType === 3 ? anchor.parentElement || anchor.parentNode : anchor;
+    if (anchorEl?.closest?.('.mf-pdf-bar') || anchorEl?.closest?.('.pdf-toolbar')) return null;
+    if (contentEl && anchor && typeof contentEl.contains === 'function' && !contentEl.contains(anchor)) return null;
+
+    const pageEl = anchorEl?.closest?.('.page[data-page-number]') || null;
+    const pageFromEl = Number(pageEl?.dataset?.pageNumber || pageEl?.getAttribute?.('data-page-number'));
+    const page = (Number.isInteger(pageFromEl) && pageFromEl > 0)
+      ? pageFromEl
+      : (pdfPage.currentPageNumber(view) || null);
+    const cached = {
+      pdfPath,
+      page,
+      text,
+      selection: null,
+      rects: [],
+      capturedAt: Date.now(),
+    };
+    this._lastPdfSelection = cached;
+    return cached;
+  }
+
+  _attachPdfSelectionCache(view, pdfFile) {
+    const contentEl = view?.contentEl;
+    const key = pdfFile?.path || view?.file?.path;
+    if (!contentEl || !key) return;
+    if (!this._pdfSelectionCleanups) this._pdfSelectionCleanups = new Map();
+    const existing = this._pdfSelectionCleanups.get(key);
+    if (existing && existing.contentEl === contentEl) return;
+    if (existing) {
+      try { existing.cleanup?.(); } catch { /* ignore cleanup error */ }
+      this._pdfSelectionCleanups.delete(key);
+    }
+
+    const doc = contentEl.ownerDocument || globalThis.document;
+    const onMouseUp = event => {
+      const target = event?.target;
+      const targetEl = target?.nodeType === 3 ? target.parentElement || target.parentNode : target;
+      if (targetEl?.closest?.('.mf-pdf-bar') || targetEl?.closest?.('.pdf-toolbar')) return;
+      if (targetEl?.closest?.('.textLayer') || !targetEl?.closest) {
+        this._cachePdfSelectionFromView(view, pdfFile);
+      } else {
+        this._cachePdfSelectionFromView(view, pdfFile);
+      }
+    };
+    const onSelectionChange = () => {
+      this._cachePdfSelectionFromView(view, pdfFile);
+    };
+
+    contentEl.addEventListener?.('mouseup', onMouseUp, true);
+    doc?.addEventListener?.('selectionchange', onSelectionChange);
+    this._pdfSelectionCleanups.set(key, {
+      contentEl,
+      cleanup: () => {
+        contentEl.removeEventListener?.('mouseup', onMouseUp, true);
+        doc?.removeEventListener?.('selectionchange', onSelectionChange);
+      },
+    });
   }
 
   _buildPdfActionBar(view, file, fm, highlightTotal = 0) {
@@ -1557,9 +1667,12 @@ class MemoFlowPlugin extends BasePlugin {
       return button;
     };
 
-    addButton('选区摘录', 'pdf-selection-extract', {
+    const extractBtn = addButton('选区摘录', 'pdf-selection-extract', {
       preserveSelection: true,
-      title: '选中 PDF 文字后点此一键摘录并高亮；未选中时自动回退为剪贴摘录',
+      title: '选中 PDF 文字后直接点此生成摘录；未选中时自动回退为剪贴摘录',
+    });
+    extractBtn.addEventListener('mousedown', () => {
+      this._cachePdfSelectionFromView?.(view, view?.file);
     });
     addButton('框选截图', 'pdf-region-extract', {
       title: '进入框选模式，在 PDF 页面拖动截取图表/公式并高亮回原文',
@@ -1694,27 +1807,40 @@ class MemoFlowPlugin extends BasePlugin {
   async extractPdfSelection(sourceFile = null, pdfView = null) {
     const view = pdfView || this._findPdfViewForSource(sourceFile);
     const resolvedSource = sourceFile || (view?.file ? this._findSourceForPdf(view.file)?.tfile : null);
-    const captured = view ? pdfHighlight.capturePdfSelection(view) : null;
-    if (captured && captured.text) {
-      // Step 3.1: PDF selections are hard-wrapped by the text layer. Clean the
-      // copied text before creating the extract and append an exact page link.
-      const pdfPath = view?.file?.path || null;
+    const win = view?.contentEl?.ownerDocument?.defaultView || globalThis.window;
+    const expectedPdfPath = view?.file?.path || null;
+    const liveCaptured = view ? pdfHighlight.capturePdfSelection(view, win) : null;
+    const cached = this._lastPdfSelection;
+    const usableCached = cached && cached.text
+      && (!expectedPdfPath || !cached.pdfPath || cached.pdfPath === expectedPdfPath)
+      ? cached
+      : null;
+    const effective = (liveCaptured && liveCaptured.text) ? liveCaptured : usableCached;
+    if (effective && effective.text) {
+      // PDF selections are hard-wrapped by the text layer. Clean the text
+      // before creating the extract and always append [[<pdfPath>#page=N]].
+      const pdfPath = view?.file?.path || effective.pdfPath || expectedPdfPath || null;
+      const page = (Number(effective.page) > 0 ? Number(effective.page) : null)
+        || (view ? pdfPage.currentPageNumber(view) : null)
+        || (typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(resolvedSource) : null)
+        || null;
       const cleanedText = pdfTextCleanup.appendPdfPageBacklink(
-        pdfTextCleanup.cleanPdfSelectionText(captured.text),
-        { pdfPath, page: captured.page }
+        pdfTextCleanup.cleanPdfSelectionText(effective.text),
+        { pdfPath, page }
       );
       const created = await this.createTimestampExtract({
         sourceFile: resolvedSource,
         text: cleanedText,
-        page: captured.page,
-        pdfSelection: captured.selection,
-        pdfRects: pdfHighlight.serializeRects(captured.rects),
+        page,
+        pdfSelection: effective.selection || null,
+        pdfRects: pdfHighlight.serializeRects(effective.rects || []),
         fromSelection: false,
         open: false,
       });
       if (created) {
+        this._lastPdfSelection = null;
         try {
-          globalThis.window?.getSelection?.()?.removeAllRanges?.();
+          win?.getSelection?.()?.removeAllRanges?.();
         } catch { /* ignore selection cleanup failures */ }
         this._syncPdfHeaderActions();
         this._promptOpenExtract(created);
