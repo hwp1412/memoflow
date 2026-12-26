@@ -376,6 +376,7 @@ const DEFAULT_SETTINGS = {
     categories: 'Sources/Incremental Reading/Categories',
     dashboard: 'Sources/Incremental Reading/Incremental-Reading-Dashboard.md',
     review_log: 'Sources/Incremental Reading/Review Log.md',
+    auto_admit_inbox: '',
   },
   misc: {
     debug: false,

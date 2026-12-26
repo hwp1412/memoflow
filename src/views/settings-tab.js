@@ -176,6 +176,17 @@ class MemoFlowSettingTab extends PluginSettingTab {
           }));
     }
 
+    new Setting(section)
+      .setName('自动纳入收件箱目录')
+      .setDesc('填入 Vault 相对目录后，新建或移入该目录的 .md / .pdf 文件会自动加入学习队列；留空关闭，不移动原文件、不重复纳管。')
+      .addText(text => text
+        .setPlaceholder('Inbox/Reading')
+        .setValue(paths.auto_admit_inbox || '')
+        .onChange(value => {
+          paths.auto_admit_inbox = value.trim();
+          savePaths();
+        }));
+
     const templateEntries = [
       ['source', 'Source Markdown 模板', '新建来源时的模板路径（Vault 相对路径，留空使用内置格式）。'],
       ['extract', 'Extract Markdown 模板', '新建摘录时的模板路径（Vault 相对路径，留空使用内置格式）。'],
