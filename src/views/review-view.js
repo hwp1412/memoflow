@@ -50,6 +50,7 @@ class MemoFlowReviewView extends ItemView {
     this._boundKeydown = null;
     this._inlineEditorEl = null;
     this._topicGradeFeedback = new Map();
+    this._activeCardAttempt = null;
   }
 
   getViewType() {
@@ -89,6 +90,7 @@ class MemoFlowReviewView extends ItemView {
     this._preferredCardId = null;
     this._preserveAnswerOnNextRender = false;
     this._topicGradeFeedback.clear();
+    this._activeCardAttempt = null;
     this.mode = mode === 'cards' ? 'cards' : 'learn';
     this.paths = Array.isArray(paths) ? paths.slice() : [];
     this.index = 0;
@@ -796,13 +798,48 @@ class MemoFlowReviewView extends ItemView {
     this.busy = true;
     const { file, fm, card, scheduler } = ctx;
     const todayIso = this._todayIso();
+
+    // FIX-02B: one answer attempt generates a single eventId + original timestamp
+    // and reviewDay. Retries (including across month boundaries) reuse them.
+    const prevAttempt = this._activeCardAttempt;
+    const reuseAttempt = Boolean(
+      prevAttempt
+      && prevAttempt.cardId === card.cardId
+      && (prevAttempt.rating === rating || prevAttempt.lastResult?.persisted !== false)
+    );
+    const attempt = reuseAttempt
+      ? prevAttempt
+      : {
+        cardId: card.cardId,
+        rating,
+        eventId: (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function')
+          ? globalThis.crypto.randomUUID().toLowerCase()
+          : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`,
+        reviewedAt: new Date().toISOString(),
+        reviewDay: todayIso,
+        expectedVersion: Number.isInteger(card?.state?.stateVersion) ? card.state.stateVersion : 0,
+        lastResult: null,
+      };
+    this._activeCardAttempt = attempt;
+
+    const reviewOpts = {
+      file,
+      fm,
+      dateIso: attempt.reviewDay,
+      reviewDay: attempt.reviewDay,
+      reviewedAt: attempt.reviewedAt,
+      eventId: attempt.eventId,
+      expectedVersion: attempt.expectedVersion,
+    };
+
     let result;
     try {
       result = typeof scheduler?.review === 'function'
-        ? await scheduler.review(card.cardId, rating, { file, fm, dateIso: todayIso })
-        : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, todayIso);
+        ? await scheduler.review(card.cardId, rating, reviewOpts)
+        : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, attempt.reviewDay, reviewOpts);
     } catch (error) {
       console.error('[MemoFlow] card review failed', error);
+      attempt.lastResult = { ok: false, persisted: null, uncertain: true };
       new Notice(`卡片评分失败：${error.message || '未知错误'}。已保留当前卡片，请重试。`, 9000);
       this._preferredCardId = card.cardId;
       this._preserveAnswerOnNextRender = true;
@@ -811,6 +848,7 @@ class MemoFlowReviewView extends ItemView {
       return;
     }
     if (!result || result.ok !== true) {
+      attempt.lastResult = result || { ok: false, persisted: null, uncertain: true };
       const msg = result?.message || result?.reason || '卡片评分未能确认保存，已保留当前卡片，请核对后重试。';
       new Notice(msg, 9000);
       this._preferredCardId = card.cardId;
@@ -819,6 +857,7 @@ class MemoFlowReviewView extends ItemView {
       await this.render();
       return;
     }
+    this._activeCardAttempt = null;
     this.plugin._scheduleStatusBarRefresh?.(0);
     if (result?.event?.eventId) {
       this._lastCardReview = {

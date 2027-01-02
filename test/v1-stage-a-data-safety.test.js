@@ -85,6 +85,8 @@ test('MF-QA-02: duplicate mf_id blocks review, forget, undo, seedInitialSchedule
   });
   const firstReview = await scheduler.review(cardUid, 3, { file: origFile, dateIso: today });
   assert.equal(firstReview.ok, true);
+  // Drain firstReview's async outbox flush before counting blocked calls.
+  await plugin.flushAnalyticsEvents();
   saveCalls = 0;
   const snapshotBeforeConflict = JSON.stringify(plugin.settings.fsrs_store);
 

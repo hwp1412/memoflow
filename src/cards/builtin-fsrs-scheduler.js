@@ -3,10 +3,13 @@
 const dateCore = require('../../date-core.js');
 const fsrs = require('../fsrs/index.js');
 const { isValidDateString } = require('../scheduling/dates.js');
+const { sha256Hex, stableStringify } = require('../scheduling/migration-hash.js');
 const { CardDueScanner, normalizeVaultPath, mapBoundedConcurrent } = require('./due-scanner.js');
 
 const EXCLUDED_CARD_STATUSES = new Set(['done', 'dismissed', 'container', 'inbox']);
 const MAX_UNDO_HISTORY = 200;
+const MAX_PERSISTED_RECEIPTS = 300;
+const JOURNAL_SCHEMA_VERSION = 1;
 
 function generateUuidV4() {
   if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
@@ -157,6 +160,9 @@ class BuiltInFsrsScheduler {
     this._undoJournal = new Map();
     this._parseDiagnostics = new Map();
     this._uncertainCards = new Map();
+    this._cardChains = new Map();
+    this._outboxChain = Promise.resolve();
+    this._pendingEventSink = null;
     this._storeRevision = 0;
   }
 
@@ -212,6 +218,227 @@ class BuiltInFsrsScheduler {
       this.plugin.settings.fsrs_store = {};
     }
     return this.plugin.settings.fsrs_store;
+  }
+
+  _ensureJournal() {
+    if (!this.plugin.settings) this.plugin.settings = {};
+    const existing = this.plugin.settings.fsrs_journal;
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+      this.plugin.settings.fsrs_journal = {
+        schemaVersion: JOURNAL_SCHEMA_VERSION,
+        receipts: {},
+        pendingEvents: {},
+      };
+    } else {
+      if (!Number.isInteger(existing.schemaVersion)) existing.schemaVersion = JOURNAL_SCHEMA_VERSION;
+      if (!existing.receipts || typeof existing.receipts !== 'object' || Array.isArray(existing.receipts)) {
+        existing.receipts = {};
+      }
+      if (!existing.pendingEvents || typeof existing.pendingEvents !== 'object' || Array.isArray(existing.pendingEvents)) {
+        existing.pendingEvents = {};
+      }
+    }
+    return this.plugin.settings.fsrs_journal;
+  }
+
+  _computeConfigId(cfg) {
+    const digest = sha256Hex(stableStringify({
+      desiredRetention: cfg.desiredRetention,
+      maxInterval: cfg.maxInterval,
+      learningSteps: cfg.learningSteps || [],
+      relearningSteps: cfg.relearningSteps || [],
+      enableFuzz: Boolean(cfg.enableFuzz),
+      weights: Array.isArray(cfg.weights) ? cfg.weights : null,
+    }));
+    return `${this.algorithmVersion}:${digest.slice(0, 12)}`;
+  }
+
+  _withCardLock(cardKey, fn) {
+    const key = String(cardKey || '');
+    const previous = this._cardChains.get(key) || Promise.resolve();
+    const run = previous.then(fn, fn);
+    const tail = run.then(() => undefined, () => undefined);
+    this._cardChains.set(key, tail);
+    tail.then(() => {
+      if (this._cardChains.get(key) === tail) this._cardChains.delete(key);
+    });
+    return run;
+  }
+
+  _pruneReceipts(journal, maxEntries = MAX_PERSISTED_RECEIPTS) {
+    if (!journal || !journal.receipts) return;
+    const keys = Object.keys(journal.receipts);
+    if (keys.length <= maxEntries) return;
+    const pending = journal.pendingEvents || {};
+    const deletable = keys
+      .filter(k => !Object.prototype.hasOwnProperty.call(pending, k))
+      .sort((a, b) => String(journal.receipts[a]?.reviewedAt || '').localeCompare(String(journal.receipts[b]?.reviewedAt || '')));
+    const excess = keys.length - maxEntries;
+    for (let i = 0; i < Math.min(excess, deletable.length); i += 1) {
+      delete journal.receipts[deletable[i]];
+    }
+  }
+
+  _findReceipt(eventId) {
+    if (!eventId) return null;
+    const journal = this._ensureJournal();
+    if (Object.prototype.hasOwnProperty.call(journal.receipts, eventId)) {
+      return journal.receipts[eventId];
+    }
+    const mem = this._undoJournal.get(eventId);
+    if (mem && mem.event) {
+      return {
+        kind: mem.event.rating === 'forget' ? 'forget' : 'review',
+        eventId: mem.eventId,
+        cardId: mem.cardId,
+        storageKey: mem.storageKey,
+        legacyCardId: mem.legacyCardId,
+        filePath: mem.filePath,
+        noteId: mem.event.noteId ?? null,
+        hadStoredState: mem.hadStoredState,
+        rating: mem.event.rating,
+        reviewDay: mem.event.reviewDay,
+        reviewedAt: mem.event.reviewedAt,
+        durationMs: mem.event.durationMs ?? null,
+        prevVersion: readStateVersion(mem.previousState),
+        nextVersion: readStateVersion(mem.nextState),
+        configId: mem.configId ?? null,
+        algorithmVersion: mem.event.algorithmVersion || this.algorithmVersion,
+        previousState: cloneState(mem.previousState),
+        nextState: cloneState(mem.nextState),
+        explain: mem.event.explain || '',
+        undoneByEventId: mem.undoneByEventId || null,
+      };
+    }
+    return null;
+  }
+
+  _eventFromReceipt(receipt) {
+    return {
+      schemaVersion: 1,
+      eventId: receipt.eventId,
+      ...(receipt.eventType === 'undo' ? { eventType: 'undo', targetEventId: receipt.targetEventId || null } : {}),
+      entityKind: 'card',
+      entityId: receipt.cardId,
+      noteId: receipt.noteId ?? null,
+      filePath: receipt.filePath ?? null,
+      reviewedAt: receipt.reviewedAt,
+      reviewDay: receipt.reviewDay,
+      rating: receipt.rating,
+      durationMs: receipt.durationMs ?? null,
+      scheduler: this.id,
+      algorithmVersion: receipt.algorithmVersion || this.algorithmVersion,
+      previousState: cloneState(receipt.previousState),
+      nextState: cloneState(receipt.nextState),
+      explain: receipt.explain || '',
+      undoneByEventId: receipt.undoneByEventId || null,
+    };
+  }
+
+  _buildMinimalPendingEvent({
+    eventId,
+    eventType = null,
+    targetEventId = null,
+    cardId,
+    noteId = null,
+    filePath = null,
+    rating,
+    reviewDay,
+    reviewedAt,
+    prevVersion = 0,
+    nextVersion = 0,
+    configId = null,
+    algorithmVersion = this.algorithmVersion,
+    durationMs = null,
+    previousState = null,
+    nextState = null,
+    explain = '',
+  }) {
+    return {
+      schemaVersion: JOURNAL_SCHEMA_VERSION,
+      eventId,
+      ...(eventType ? { eventType } : {}),
+      ...(targetEventId ? { targetEventId } : {}),
+      cardId,
+      entityKind: 'card',
+      entityId: cardId,
+      noteId: noteId ?? null,
+      filePath: filePath ?? null,
+      rating,
+      reviewDay,
+      reviewedAt,
+      prevVersion,
+      nextVersion,
+      configId: configId ?? null,
+      scheduler: this.id,
+      algorithmVersion,
+      durationMs: durationMs ?? null,
+      previousState: cloneState(previousState),
+      nextState: cloneState(nextState),
+      explain: explain || '',
+      undoneByEventId: null,
+    };
+  }
+
+  setPendingEventSink(sink) {
+    this._pendingEventSink = typeof sink === 'function' ? sink : null;
+  }
+
+  getPendingEventIds() {
+    const journal = this._ensureJournal();
+    return Object.keys(journal.pendingEvents);
+  }
+
+  async flushPendingEvents({ sink = null } = {}) {
+    const activeSink = typeof sink === 'function' ? sink : this._pendingEventSink;
+    const run = this._outboxChain.then(async () => {
+      const journal = this._ensureJournal();
+      const ids = Object.keys(journal.pendingEvents);
+      if (!activeSink || !ids.length) {
+        return { replayed: 0, cleared: 0, failed: 0, remaining: ids.length };
+      }
+      let replayed = 0;
+      let cleared = 0;
+      let failed = 0;
+      for (const id of ids) {
+        const entry = journal.pendingEvents[id];
+        if (!entry) {
+          delete journal.pendingEvents[id];
+          cleared += 1;
+          continue;
+        }
+        try {
+          const res = await activeSink(JSON.parse(JSON.stringify(entry)));
+          if (res && res.ok === false) {
+            failed += 1;
+            continue;
+          }
+          replayed += 1;
+          delete journal.pendingEvents[id];
+          cleared += 1;
+        } catch (error) {
+          failed += 1;
+        }
+      }
+      if (cleared > 0 && typeof this.plugin?.saveSettings === 'function') {
+        try {
+          const saveRes = await this.plugin.saveSettings();
+          if (saveRes && saveRes.ok === false) {
+            // Cleanup did not persist; next startup will replay and ReviewEventStore will deduplicate by eventId.
+            return { replayed, cleared: 0, failed: failed + 1, remaining: Object.keys(journal.pendingEvents).length };
+          }
+        } catch {
+          return { replayed, cleared: 0, failed: failed + 1, remaining: Object.keys(journal.pendingEvents).length };
+        }
+      }
+      return { replayed, cleared, failed, remaining: Object.keys(journal.pendingEvents).length };
+    });
+    this._outboxChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  async replayPendingEvents(options = {}) {
+    return this.flushPendingEvents(options);
   }
 
   _getFsrsConfig(overrides = {}) {
@@ -795,123 +1022,264 @@ class BuiltInFsrsScheduler {
     if (!cardId) throw new TypeError('cardId is required');
     const normalizedRating = fsrs.engine.normalizeRating(rating);
     const ratingName = fsrs.engine.RATING_NAMES[normalizedRating];
-    const dateIso = normalizeDateIso(options.dateIso || options.todayIso || options.today);
-    const cfg = this._getFsrsConfig(options);
     const lookup = this._resolveStoreLookup(cardId, options);
-    const conflict = this.getDuplicateConflict({
-      noteId: lookup.noteId,
-      filePath: lookup.filePath,
-      file: options.file,
-      fm: options.fm,
-      cardId,
-    });
-    if (conflict) {
-      return { ok: false, ...conflict };
-    }
-    const prevState = lookup.state || fsrs.engine.createNewCardState();
-    const prevVersion = readStateVersion(prevState);
-    const eventId = options.eventId || generateUuidV4();
-    const reviewedAt = options.reviewedAt || new Date().toISOString();
 
-    const result = fsrs.engine.scheduleCard(prevState, normalizedRating, dateIso, cfg);
-    const nextCard = {
-      ...result.card,
-      stateVersion: prevVersion + 1,
-      lastEventId: eventId,
-    };
-
-    const nextSlots = {
-      [lookup.canonicalCardId]: { state: nextCard },
-    };
-    const keys = [lookup.canonicalCardId];
-    const prevExpectedSlots = lookup.hadStoredState
-      ? { [lookup.storageKey]: { state: prevState } }
-      : { [lookup.canonicalCardId]: { absent: true } };
-    const nextExpectedSlots = {
-      [lookup.canonicalCardId]: { state: nextCard },
-    };
-    if (lookup.legacyCardId && lookup.legacyCardId !== lookup.canonicalCardId) {
-      keys.push(lookup.legacyCardId);
-      if (Object.prototype.hasOwnProperty.call(lookup.store, lookup.legacyCardId)) {
-        nextSlots[lookup.legacyCardId] = { absent: true };
-        nextExpectedSlots[lookup.legacyCardId] = { absent: true };
+    return this._withCardLock(lookup.canonicalCardId, async () => {
+      const eventId = options.eventId ? String(options.eventId).trim().toLowerCase() : generateUuidV4();
+      const existing = this._findReceipt(eventId);
+      if (existing) {
+        if (existing.kind === 'review' && existing.cardId === lookup.canonicalCardId && existing.rating === ratingName) {
+          if (this._pendingEventSink && this._ensureJournal().pendingEvents[eventId]) {
+            void this.flushPendingEvents();
+          }
+          return {
+            ok: true,
+            deduplicated: true,
+            cardId: existing.cardId,
+            card: cloneState(existing.nextState),
+            intervalDays: existing.intervalDays,
+            scheduledMinutes: existing.scheduledMinutes,
+            retrievability: existing.retrievability,
+            isLeech: existing.isLeech,
+            usedShortTermFormula: existing.usedShortTermFormula,
+            algorithmVersion: existing.algorithmVersion || this.algorithmVersion,
+            previousState: cloneState(existing.previousState),
+            nextState: cloneState(existing.nextState),
+            event: this._eventFromReceipt(existing),
+          };
+        }
+        return {
+          ok: false,
+          status: 'conflict',
+          code: 'E_EVENT_ID_CONFLICT',
+          eventId,
+          existingRating: existing.rating,
+          requestedRating: ratingName,
+          existingCardId: existing.cardId,
+          requestedCardId: lookup.canonicalCardId,
+          message: '相同 eventId 提交了不同评分或不同卡片，已拒绝以避免覆盖记忆状态。',
+        };
       }
-    }
 
-    const commit = await this._commitStoreMutation({
-      store: lookup.store,
-      canonicalCardId: lookup.canonicalCardId,
-      keys,
-      nextSlots,
-      prevExpectedSlots,
-      nextExpectedSlots,
-      filePath: lookup.filePath,
-    });
-    if (!commit.ok) {
-      return {
-        ok: false,
-        ...commit,
-        cardId: lookup.canonicalCardId,
-        previousState: cloneState(prevState),
+      if (this._uncertainCards.has(lookup.canonicalCardId)) {
+        const rec = await this.reconcileUncertainCard(lookup.canonicalCardId);
+        if (!rec.ok) {
+          return {
+            ok: false,
+            status: 'uncertain',
+            uncertain: true,
+            code: 'E_CARD_STATE_UNCERTAIN',
+            cardId: lookup.canonicalCardId,
+            message: '当前卡片上次保存结果尚未核实，暂不能再次评分。',
+          };
+        }
+      }
+
+      const freshLookup = this._resolveStoreLookup(cardId, options);
+      const conflict = this.getDuplicateConflict({
+        noteId: freshLookup.noteId,
+        filePath: freshLookup.filePath,
+        file: options.file,
+        fm: options.fm,
+        cardId,
+      });
+      if (conflict) {
+        return { ok: false, ...conflict };
+      }
+
+      const prevState = freshLookup.state || fsrs.engine.createNewCardState();
+      const prevVersion = readStateVersion(prevState);
+      if (Number.isInteger(options.expectedVersion) && options.expectedVersion !== prevVersion) {
+        return {
+          ok: false,
+          status: 'conflict',
+          code: 'E_STATE_VERSION_CONFLICT',
+          cardId: freshLookup.canonicalCardId,
+          expectedVersion: options.expectedVersion,
+          currentVersion: prevVersion,
+          message: `卡片状态版本已变化（期望 v${options.expectedVersion}，当前 v${prevVersion}），请刷新后再评分。`,
+        };
+      }
+
+      const reviewedAt = options.reviewedAt || new Date().toISOString();
+      const dateIso = normalizeDateIso(options.reviewDay || options.dateIso || options.todayIso || options.today || reviewedAt.slice(0, 10));
+      const cfg = this._getFsrsConfig(options);
+      const configId = this._computeConfigId(cfg);
+
+      const result = fsrs.engine.scheduleCard(prevState, normalizedRating, dateIso, cfg);
+      const nextCard = {
+        ...result.card,
+        stateVersion: prevVersion + 1,
+        lastEventId: eventId,
       };
-    }
+      const nextVersion = nextCard.stateVersion;
+      const explain = explainFsrsTransition({ ratingName, prev: prevState, result: { ...result, card: nextCard } });
+      const durationMs = Number.isFinite(Number(options.durationMs)) ? Math.max(0, Math.round(Number(options.durationMs))) : null;
 
-    const event = {
-      schemaVersion: 1,
-      eventId,
-      entityKind: 'card',
-      entityId: lookup.canonicalCardId,
-      noteId: lookup.noteId,
-      filePath: lookup.filePath,
-      reviewedAt,
-      reviewDay: dateIso,
-      rating: ratingName,
-      durationMs: Number.isFinite(Number(options.durationMs)) ? Math.max(0, Math.round(Number(options.durationMs))) : null,
-      scheduler: this.id,
-      algorithmVersion: this.algorithmVersion,
-      previousState: cloneState(prevState),
-      nextState: cloneState(nextCard),
-      explain: explainFsrsTransition({ ratingName, prev: prevState, result: { ...result, card: nextCard } }),
-      undoneByEventId: null,
-    };
+      const receipt = {
+        kind: 'review',
+        eventId,
+        cardId: freshLookup.canonicalCardId,
+        storageKey: freshLookup.storageKey,
+        legacyCardId: freshLookup.legacyCardId,
+        filePath: freshLookup.filePath,
+        noteId: freshLookup.noteId,
+        hadStoredState: freshLookup.hadStoredState,
+        rating: ratingName,
+        reviewDay: dateIso,
+        reviewedAt,
+        durationMs,
+        prevVersion,
+        nextVersion,
+        configId,
+        algorithmVersion: this.algorithmVersion,
+        intervalDays: result.intervalDays,
+        scheduledMinutes: result.scheduledMinutes,
+        retrievability: result.retrievability,
+        isLeech: result.isLeech,
+        usedShortTermFormula: result.usedShortTermFormula,
+        previousState: cloneState(prevState),
+        nextState: cloneState(nextCard),
+        explain,
+        undoneByEventId: null,
+      };
+      const pendingEvent = this._buildMinimalPendingEvent({
+        eventId,
+        cardId: freshLookup.canonicalCardId,
+        noteId: freshLookup.noteId,
+        filePath: freshLookup.filePath,
+        rating: ratingName,
+        reviewDay: dateIso,
+        reviewedAt,
+        prevVersion,
+        nextVersion,
+        configId,
+        algorithmVersion: this.algorithmVersion,
+        durationMs,
+        previousState: prevState,
+        nextState: nextCard,
+        explain,
+      });
 
-    this._recordUndoEntry(eventId, {
-      eventId,
-      cardId: lookup.canonicalCardId,
-      storageKey: lookup.storageKey,
-      legacyCardId: lookup.legacyCardId,
-      filePath: lookup.filePath,
-      hadStoredState: lookup.hadStoredState,
-      previousState: cloneState(prevState),
-      nextState: cloneState(nextCard),
-      undoneByEventId: null,
-      event,
+      const journal = this._ensureJournal();
+      const prevReceiptSnapshot = Object.prototype.hasOwnProperty.call(journal.receipts, eventId)
+        ? { existed: true, value: JSON.parse(JSON.stringify(journal.receipts[eventId])) }
+        : { existed: false, value: null };
+      const prevPendingSnapshot = Object.prototype.hasOwnProperty.call(journal.pendingEvents, eventId)
+        ? { existed: true, value: JSON.parse(JSON.stringify(journal.pendingEvents[eventId])) }
+        : { existed: false, value: null };
+
+      const nextSlots = {
+        [freshLookup.canonicalCardId]: { state: nextCard },
+      };
+      const keys = [freshLookup.canonicalCardId];
+      const prevExpectedSlots = freshLookup.hadStoredState
+        ? { [freshLookup.storageKey]: { state: prevState } }
+        : { [freshLookup.canonicalCardId]: { absent: true } };
+      const nextExpectedSlots = {
+        [freshLookup.canonicalCardId]: { state: nextCard },
+      };
+      if (freshLookup.legacyCardId && freshLookup.legacyCardId !== freshLookup.canonicalCardId) {
+        keys.push(freshLookup.legacyCardId);
+        if (Object.prototype.hasOwnProperty.call(freshLookup.store, freshLookup.legacyCardId)) {
+          nextSlots[freshLookup.legacyCardId] = { absent: true };
+          nextExpectedSlots[freshLookup.legacyCardId] = { absent: true };
+        }
+      }
+
+      const commit = await this._commitStoreMutation({
+        store: freshLookup.store,
+        canonicalCardId: freshLookup.canonicalCardId,
+        keys,
+        nextSlots,
+        prevExpectedSlots,
+        nextExpectedSlots,
+        mutateExtra: () => {
+          journal.receipts[eventId] = receipt;
+          journal.pendingEvents[eventId] = pendingEvent;
+          this._pruneReceipts(journal);
+        },
+        rollbackExtra: () => {
+          if (prevReceiptSnapshot.existed) journal.receipts[eventId] = prevReceiptSnapshot.value;
+          else delete journal.receipts[eventId];
+          if (prevPendingSnapshot.existed) journal.pendingEvents[eventId] = prevPendingSnapshot.value;
+          else delete journal.pendingEvents[eventId];
+        },
+        verifyExtra: persistedSettings => {
+          const pReceipts = persistedSettings?.fsrs_journal?.receipts;
+          if (!pReceipts) return true;
+          return Boolean(pReceipts[eventId] && pReceipts[eventId].rating === ratingName);
+        },
+        filePath: freshLookup.filePath,
+      });
+      if (!commit.ok) {
+        return {
+          ok: false,
+          ...commit,
+          cardId: freshLookup.canonicalCardId,
+          previousState: cloneState(prevState),
+        };
+      }
+
+      const event = this._eventFromReceipt(receipt);
+      this._recordUndoEntry(eventId, {
+        eventId,
+        cardId: freshLookup.canonicalCardId,
+        storageKey: freshLookup.storageKey,
+        legacyCardId: freshLookup.legacyCardId,
+        filePath: freshLookup.filePath,
+        hadStoredState: freshLookup.hadStoredState,
+        previousState: cloneState(prevState),
+        nextState: cloneState(nextCard),
+        configId,
+        undoneByEventId: null,
+        event,
+      });
+
+      this._emitReviewEvent(event, options.onReviewEvent);
+      if (this._pendingEventSink) {
+        void this.flushPendingEvents();
+      }
+
+      return {
+        ok: true,
+        ...(commit.reconciled ? { reconciled: true } : {}),
+        cardId: freshLookup.canonicalCardId,
+        card: nextCard,
+        intervalDays: result.intervalDays,
+        scheduledMinutes: result.scheduledMinutes,
+        retrievability: result.retrievability,
+        isLeech: result.isLeech,
+        usedShortTermFormula: result.usedShortTermFormula,
+        algorithmVersion: this.algorithmVersion,
+        previousState: cloneState(prevState),
+        nextState: cloneState(nextCard),
+        event,
+      };
     });
-
-    this._emitReviewEvent(event, options.onReviewEvent);
-
-    return {
-      ok: true,
-      ...(commit.reconciled ? { reconciled: true } : {}),
-      cardId: lookup.canonicalCardId,
-      card: nextCard,
-      intervalDays: result.intervalDays,
-      scheduledMinutes: result.scheduledMinutes,
-      retrievability: result.retrievability,
-      isLeech: result.isLeech,
-      usedShortTermFormula: result.usedShortTermFormula,
-      algorithmVersion: this.algorithmVersion,
-      previousState: cloneState(prevState),
-      nextState: cloneState(nextCard),
-      event,
-    };
   }
 
   async undoReview(eventId, options = {}) {
-    const id = String(eventId || '').trim();
+    const id = String(eventId || '').trim().toLowerCase();
     if (!id) return { ok: false, code: 'E_EVENT_ID_REQUIRED', reason: '缺少需要撤销的 eventId。' };
 
+    const journal = this._ensureJournal();
     let record = this._undoJournal.get(id) || null;
+    if (!record && Object.prototype.hasOwnProperty.call(journal.receipts, id)) {
+      const r = journal.receipts[id];
+      record = {
+        eventId: id,
+        cardId: r.cardId,
+        storageKey: r.storageKey || r.cardId,
+        legacyCardId: r.legacyCardId || null,
+        filePath: r.filePath || parseStableCardUid(r.cardId).filePath,
+        hadStoredState: Boolean(r.hadStoredState),
+        previousState: cloneState(r.previousState),
+        nextState: cloneState(r.nextState),
+        undoneByEventId: r.undoneByEventId || null,
+        event: this._eventFromReceipt(r),
+      };
+    }
     if (!record && options.event) {
       const ext = options.event;
       record = {
@@ -931,192 +1299,332 @@ class BuiltInFsrsScheduler {
     if (!record) {
       return { ok: false, code: 'E_EVENT_NOT_FOUND', reason: `找不到可撤销的卡片复习事件：${id}` };
     }
-    if (record.undoneByEventId) {
-      return { ok: false, code: 'E_ALREADY_UNDONE', reason: `事件 ${id} 已被撤销。`, undoneByEventId: record.undoneByEventId };
-    }
 
-    const conflict = this.getDuplicateConflict({
-      cardId: record.cardId,
-      filePath: record.filePath,
-    });
-    if (conflict) {
-      return { ok: false, ...conflict };
-    }
+    return this._withCardLock(record.cardId, async () => {
+      const requestedUndoId = options.undoEventId ? String(options.undoEventId).trim().toLowerCase() : null;
+      const persistedReceipt = journal.receipts[id] || null;
+      const alreadyUndoneBy = record.undoneByEventId || persistedReceipt?.undoneByEventId || null;
+      if (alreadyUndoneBy) {
+        if (requestedUndoId && requestedUndoId === alreadyUndoneBy) {
+          return {
+            ok: true,
+            deduplicated: true,
+            eventId: id,
+            undoEventId: alreadyUndoneBy,
+            cardId: record.cardId,
+            restoredState: record.hadStoredState ? cloneState(record.previousState) : fsrs.engine.createNewCardState(),
+          };
+        }
+        return { ok: false, code: 'E_ALREADY_UNDONE', reason: `事件 ${id} 已被撤销。`, undoneByEventId: alreadyUndoneBy };
+      }
 
-    const store = this._ensureStore();
-    const current = store[record.cardId] || null;
-    if (!options.force && !statesMatch(current, record.nextState)) {
-      return {
-        ok: false,
-        code: 'E_STATE_CONFLICT',
-        reason: '当前卡片状态已发生变化（可能存在后续复习），为防止数据覆盖已拒绝撤销。',
-        currentState: cloneState(current),
-        expectedState: cloneState(record.nextState),
-      };
-    }
+      const conflict = this.getDuplicateConflict({
+        cardId: record.cardId,
+        filePath: record.filePath,
+      });
+      if (conflict) {
+        return { ok: false, ...conflict };
+      }
 
-    const restoredKey = record.storageKey || record.cardId;
-    const keys = [record.cardId];
-    const nextSlots = {};
-    const prevExpectedSlots = { [record.cardId]: current ? { state: current } : { absent: true } };
-    const nextExpectedSlots = {};
-    let restoredState = null;
+      const store = this._ensureStore();
+      const current = store[record.cardId] || null;
+      if (!options.force && !statesMatch(current, record.nextState)) {
+        return {
+          ok: false,
+          code: 'E_STATE_CONFLICT',
+          reason: '当前卡片状态已发生变化（可能存在后续复习），为防止数据覆盖已拒绝撤销。',
+          currentState: cloneState(current),
+          expectedState: cloneState(record.nextState),
+        };
+      }
 
-    if (!record.hadStoredState) {
-      nextSlots[record.cardId] = { absent: true };
-      nextExpectedSlots[record.cardId] = { absent: true };
-      restoredState = fsrs.engine.createNewCardState();
-    } else {
-      keys.push(restoredKey);
-      nextSlots[restoredKey] = { state: cloneState(record.previousState) };
-      nextExpectedSlots[restoredKey] = { state: cloneState(record.previousState) };
-      if (restoredKey !== record.cardId) {
+      const restoredKey = record.storageKey || record.cardId;
+      const keys = [record.cardId];
+      const nextSlots = {};
+      const prevExpectedSlots = { [record.cardId]: current ? { state: current } : { absent: true } };
+      const nextExpectedSlots = {};
+      let restoredState = null;
+
+      if (!record.hadStoredState) {
         nextSlots[record.cardId] = { absent: true };
         nextExpectedSlots[record.cardId] = { absent: true };
+        restoredState = fsrs.engine.createNewCardState();
+      } else {
+        keys.push(restoredKey);
+        nextSlots[restoredKey] = { state: cloneState(record.previousState) };
+        nextExpectedSlots[restoredKey] = { state: cloneState(record.previousState) };
+        if (restoredKey !== record.cardId) {
+          nextSlots[record.cardId] = { absent: true };
+          nextExpectedSlots[record.cardId] = { absent: true };
+        }
+        restoredState = cloneState(record.previousState);
       }
-      restoredState = cloneState(record.previousState);
-    }
 
-    const commit = await this._commitStoreMutation({
-      store,
-      canonicalCardId: record.cardId,
-      keys,
-      nextSlots,
-      prevExpectedSlots,
-      nextExpectedSlots,
-      filePath: record.filePath,
-    });
-    if (!commit.ok) {
-      return {
-        ok: false,
-        ...commit,
-        eventId: id,
+      const undoEventId = requestedUndoId || generateUuidV4();
+      const nowIso = options.nowIso || new Date().toISOString();
+      const undoDay = normalizeDateIso(options.reviewDay || nowIso.slice(0, 10));
+      const undoPendingEvent = this._buildMinimalPendingEvent({
+        eventId: undoEventId,
+        eventType: 'undo',
+        targetEventId: id,
         cardId: record.cardId,
+        noteId: record.event?.noteId ?? null,
+        filePath: record.filePath ?? null,
+        rating: 'undo',
+        reviewDay: undoDay,
+        reviewedAt: nowIso,
+        prevVersion: readStateVersion(current),
+        nextVersion: readStateVersion(restoredState),
+        configId: persistedReceipt?.configId ?? null,
+        algorithmVersion: record.event?.algorithmVersion || this.algorithmVersion,
+        durationMs: 0,
+        previousState: current,
+        nextState: restoredState,
+        explain: options.reason || `撤销卡片评分（原评分：${record.event?.rating || 'review'}，事件 ${id}），已恢复至评分前状态。`,
+      });
+      const prevReceiptUndone = persistedReceipt ? persistedReceipt.undoneByEventId : undefined;
+      const hadPendingUndo = Object.prototype.hasOwnProperty.call(journal.pendingEvents, undoEventId);
+
+      const commit = await this._commitStoreMutation({
+        store,
+        canonicalCardId: record.cardId,
+        keys,
+        nextSlots,
+        prevExpectedSlots,
+        nextExpectedSlots,
+        mutateExtra: () => {
+          if (journal.receipts[id]) journal.receipts[id].undoneByEventId = undoEventId;
+          if (!options.skipPendingUndo) journal.pendingEvents[undoEventId] = undoPendingEvent;
+        },
+        rollbackExtra: () => {
+          if (journal.receipts[id]) journal.receipts[id].undoneByEventId = prevReceiptUndone ?? null;
+          if (!hadPendingUndo) delete journal.pendingEvents[undoEventId];
+        },
+        filePath: record.filePath,
+      });
+      if (!commit.ok) {
+        return {
+          ok: false,
+          ...commit,
+          eventId: id,
+          cardId: record.cardId,
+        };
+      }
+
+      record.undoneByEventId = undoEventId;
+      if (record.event) record.event.undoneByEventId = undoEventId;
+      if (this._pendingEventSink && !options.skipPendingUndo) {
+        void this.flushPendingEvents();
+      }
+
+      return {
+        ok: true,
+        ...(commit.reconciled ? { reconciled: true } : {}),
+        eventId: id,
+        undoEventId,
+        cardId: record.cardId,
+        restoredState,
       };
-    }
-
-    const undoEventId = options.undoEventId || generateUuidV4();
-    record.undoneByEventId = undoEventId;
-    if (record.event) record.event.undoneByEventId = undoEventId;
-
-    return {
-      ok: true,
-      ...(commit.reconciled ? { reconciled: true } : {}),
-      eventId: id,
-      undoEventId,
-      cardId: record.cardId,
-      restoredState,
-    };
+    });
   }
 
   async forget(cardId, options = {}) {
     if (!cardId) throw new TypeError('cardId is required');
-    const dateIso = normalizeDateIso(options.dateIso || options.todayIso || options.today);
     const lookup = this._resolveStoreLookup(cardId, options);
-    const conflict = this.getDuplicateConflict({
-      noteId: lookup.noteId,
-      filePath: lookup.filePath,
-      file: options.file,
-      fm: options.fm,
-      cardId,
-    });
-    if (conflict) {
-      return { ok: false, ...conflict };
-    }
-    const prevState = lookup.state || fsrs.engine.createNewCardState();
-    const prevVersion = readStateVersion(prevState);
-    const eventId = options.eventId || generateUuidV4();
-    const reviewedAt = options.reviewedAt || new Date().toISOString();
-    const baseNext = fsrs.engine.forgetCard(prevState, {
-      resetCount: options.resetCount !== false,
-    });
-    const nextState = options.removeFromStore === true
-      ? baseNext
-      : { ...baseNext, stateVersion: prevVersion + 1, lastEventId: eventId };
 
-    const keys = [lookup.canonicalCardId];
-    const nextSlots = {};
-    const prevExpectedSlots = lookup.hadStoredState
-      ? { [lookup.storageKey]: { state: prevState } }
-      : { [lookup.canonicalCardId]: { absent: true } };
-    const nextExpectedSlots = {};
-
-    if (options.removeFromStore === true) {
-      nextSlots[lookup.canonicalCardId] = { absent: true };
-      nextExpectedSlots[lookup.canonicalCardId] = { absent: true };
-    } else {
-      nextSlots[lookup.canonicalCardId] = { state: nextState };
-      nextExpectedSlots[lookup.canonicalCardId] = { state: nextState };
-    }
-    if (lookup.legacyCardId && lookup.legacyCardId !== lookup.canonicalCardId) {
-      keys.push(lookup.legacyCardId);
-      if (Object.prototype.hasOwnProperty.call(lookup.store, lookup.legacyCardId)) {
-        nextSlots[lookup.legacyCardId] = { absent: true };
-        nextExpectedSlots[lookup.legacyCardId] = { absent: true };
+    return this._withCardLock(lookup.canonicalCardId, async () => {
+      const eventId = options.eventId ? String(options.eventId).trim().toLowerCase() : generateUuidV4();
+      const existing = this._findReceipt(eventId);
+      if (existing) {
+        if (existing.kind === 'forget' && existing.cardId === lookup.canonicalCardId) {
+          if (this._pendingEventSink && this._ensureJournal().pendingEvents[eventId]) {
+            void this.flushPendingEvents();
+          }
+          return {
+            ok: true,
+            deduplicated: true,
+            cardId: existing.cardId,
+            card: cloneState(existing.nextState),
+            previousState: cloneState(existing.previousState),
+            nextState: cloneState(existing.nextState),
+            event: this._eventFromReceipt(existing),
+          };
+        }
+        return {
+          ok: false,
+          status: 'conflict',
+          code: 'E_EVENT_ID_CONFLICT',
+          eventId,
+          existingRating: existing.rating,
+          requestedRating: 'forget',
+          existingCardId: existing.cardId,
+          requestedCardId: lookup.canonicalCardId,
+          message: '相同 eventId 提交了不同操作或不同卡片，已拒绝。',
+        };
       }
-    }
 
-    const commit = await this._commitStoreMutation({
-      store: lookup.store,
-      canonicalCardId: lookup.canonicalCardId,
-      keys,
-      nextSlots,
-      prevExpectedSlots,
-      nextExpectedSlots,
-      filePath: lookup.filePath,
-    });
-    if (!commit.ok) {
-      return {
-        ok: false,
-        ...commit,
-        cardId: lookup.canonicalCardId,
+      const freshLookup = this._resolveStoreLookup(cardId, options);
+      const conflict = this.getDuplicateConflict({
+        noteId: freshLookup.noteId,
+        filePath: freshLookup.filePath,
+        file: options.file,
+        fm: options.fm,
+        cardId,
+      });
+      if (conflict) {
+        return { ok: false, ...conflict };
+      }
+
+      const prevState = freshLookup.state || fsrs.engine.createNewCardState();
+      const prevVersion = readStateVersion(prevState);
+      if (Number.isInteger(options.expectedVersion) && options.expectedVersion !== prevVersion) {
+        return {
+          ok: false,
+          status: 'conflict',
+          code: 'E_STATE_VERSION_CONFLICT',
+          cardId: freshLookup.canonicalCardId,
+          expectedVersion: options.expectedVersion,
+          currentVersion: prevVersion,
+          message: `卡片状态版本已变化（期望 v${options.expectedVersion}，当前 v${prevVersion}），请刷新后再操作。`,
+        };
+      }
+
+      const reviewedAt = options.reviewedAt || new Date().toISOString();
+      const dateIso = normalizeDateIso(options.reviewDay || options.dateIso || options.todayIso || options.today || reviewedAt.slice(0, 10));
+      const baseNext = fsrs.engine.forgetCard(prevState, {
+        resetCount: options.resetCount !== false,
+      });
+      const nextState = options.removeFromStore === true
+        ? baseNext
+        : { ...baseNext, stateVersion: prevVersion + 1, lastEventId: eventId };
+      const explain = explainFsrsTransition({ ratingName: 'forget', prev: prevState, result: { card: nextState } });
+
+      const receipt = {
+        kind: 'forget',
+        eventId,
+        cardId: freshLookup.canonicalCardId,
+        storageKey: freshLookup.storageKey,
+        legacyCardId: freshLookup.legacyCardId,
+        filePath: freshLookup.filePath,
+        noteId: freshLookup.noteId,
+        hadStoredState: freshLookup.hadStoredState,
+        rating: 'forget',
+        reviewDay: dateIso,
+        reviewedAt,
+        durationMs: null,
+        prevVersion,
+        nextVersion: readStateVersion(nextState),
+        configId: null,
+        algorithmVersion: this.algorithmVersion,
         previousState: cloneState(prevState),
+        nextState: cloneState(nextState),
+        explain,
+        undoneByEventId: null,
       };
-    }
+      const pendingEvent = this._buildMinimalPendingEvent({
+        eventId,
+        cardId: freshLookup.canonicalCardId,
+        noteId: freshLookup.noteId,
+        filePath: freshLookup.filePath,
+        rating: 'forget',
+        reviewDay: dateIso,
+        reviewedAt,
+        prevVersion,
+        nextVersion: readStateVersion(nextState),
+        algorithmVersion: this.algorithmVersion,
+        previousState: prevState,
+        nextState,
+        explain,
+      });
 
-    const event = {
-      schemaVersion: 1,
-      eventId,
-      entityKind: 'card',
-      entityId: lookup.canonicalCardId,
-      noteId: lookup.noteId,
-      filePath: lookup.filePath,
-      reviewedAt,
-      reviewDay: dateIso,
-      rating: 'forget',
-      durationMs: null,
-      scheduler: this.id,
-      algorithmVersion: this.algorithmVersion,
-      previousState: cloneState(prevState),
-      nextState: cloneState(nextState),
-      explain: explainFsrsTransition({ ratingName: 'forget', prev: prevState, result: { card: nextState } }),
-      undoneByEventId: null,
-    };
+      const journal = this._ensureJournal();
+      const prevReceiptSnapshot = Object.prototype.hasOwnProperty.call(journal.receipts, eventId)
+        ? { existed: true, value: JSON.parse(JSON.stringify(journal.receipts[eventId])) }
+        : { existed: false, value: null };
+      const prevPendingSnapshot = Object.prototype.hasOwnProperty.call(journal.pendingEvents, eventId)
+        ? { existed: true, value: JSON.parse(JSON.stringify(journal.pendingEvents[eventId])) }
+        : { existed: false, value: null };
 
-    this._recordUndoEntry(eventId, {
-      eventId,
-      cardId: lookup.canonicalCardId,
-      storageKey: lookup.storageKey,
-      legacyCardId: lookup.legacyCardId,
-      filePath: lookup.filePath,
-      hadStoredState: lookup.hadStoredState,
-      previousState: cloneState(prevState),
-      nextState: cloneState(nextState),
-      undoneByEventId: null,
-      event,
+      const keys = [freshLookup.canonicalCardId];
+      const nextSlots = {};
+      const prevExpectedSlots = freshLookup.hadStoredState
+        ? { [freshLookup.storageKey]: { state: prevState } }
+        : { [freshLookup.canonicalCardId]: { absent: true } };
+      const nextExpectedSlots = {};
+
+      if (options.removeFromStore === true) {
+        nextSlots[freshLookup.canonicalCardId] = { absent: true };
+        nextExpectedSlots[freshLookup.canonicalCardId] = { absent: true };
+      } else {
+        nextSlots[freshLookup.canonicalCardId] = { state: nextState };
+        nextExpectedSlots[freshLookup.canonicalCardId] = { state: nextState };
+      }
+      if (freshLookup.legacyCardId && freshLookup.legacyCardId !== freshLookup.canonicalCardId) {
+        keys.push(freshLookup.legacyCardId);
+        if (Object.prototype.hasOwnProperty.call(freshLookup.store, freshLookup.legacyCardId)) {
+          nextSlots[freshLookup.legacyCardId] = { absent: true };
+          nextExpectedSlots[freshLookup.legacyCardId] = { absent: true };
+        }
+      }
+
+      const commit = await this._commitStoreMutation({
+        store: freshLookup.store,
+        canonicalCardId: freshLookup.canonicalCardId,
+        keys,
+        nextSlots,
+        prevExpectedSlots,
+        nextExpectedSlots,
+        mutateExtra: () => {
+          journal.receipts[eventId] = receipt;
+          journal.pendingEvents[eventId] = pendingEvent;
+          this._pruneReceipts(journal);
+        },
+        rollbackExtra: () => {
+          if (prevReceiptSnapshot.existed) journal.receipts[eventId] = prevReceiptSnapshot.value;
+          else delete journal.receipts[eventId];
+          if (prevPendingSnapshot.existed) journal.pendingEvents[eventId] = prevPendingSnapshot.value;
+          else delete journal.pendingEvents[eventId];
+        },
+        filePath: freshLookup.filePath,
+      });
+      if (!commit.ok) {
+        return {
+          ok: false,
+          ...commit,
+          cardId: freshLookup.canonicalCardId,
+          previousState: cloneState(prevState),
+        };
+      }
+
+      const event = this._eventFromReceipt(receipt);
+      this._recordUndoEntry(eventId, {
+        eventId,
+        cardId: freshLookup.canonicalCardId,
+        storageKey: freshLookup.storageKey,
+        legacyCardId: freshLookup.legacyCardId,
+        filePath: freshLookup.filePath,
+        hadStoredState: freshLookup.hadStoredState,
+        previousState: cloneState(prevState),
+        nextState: cloneState(nextState),
+        undoneByEventId: null,
+        event,
+      });
+
+      this._emitReviewEvent(event, options.onReviewEvent);
+      if (this._pendingEventSink) {
+        void this.flushPendingEvents();
+      }
+
+      return {
+        ok: true,
+        ...(commit.reconciled ? { reconciled: true } : {}),
+        cardId: freshLookup.canonicalCardId,
+        card: nextState,
+        previousState: cloneState(prevState),
+        nextState: cloneState(nextState),
+        event,
+      };
     });
-
-    this._emitReviewEvent(event, options.onReviewEvent);
-
-    return {
-      ok: true,
-      ...(commit.reconciled ? { reconciled: true } : {}),
-      cardId: lookup.canonicalCardId,
-      card: nextState,
-      previousState: cloneState(prevState),
-      nextState: cloneState(nextState),
-      event,
-    };
   }
 
   async listLeeches(options = {}) {
@@ -1223,6 +1731,7 @@ module.exports = {
   EXCLUDED_CARD_STATUSES,
   generateUuidV4,
   normalizeDateIso,
+  readStateVersion,
   isActiveCardFrontmatter,
   extractNoteMfId,
   extractSubCardId,

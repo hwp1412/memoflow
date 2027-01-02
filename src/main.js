@@ -249,6 +249,7 @@ class MemoFlowPlugin extends BasePlugin {
       this._syncReadingSurface();
       this._scheduleAllCardNoteProjection();
       this._scheduleStatusBarRefresh(0);
+      void this.replayPendingCardEvents?.();
       void this._maybeAutoStartOnOpen();
     });
   }
@@ -288,9 +289,26 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async flushAnalyticsEvents() {
+    const builtin = this._cardSchedulerRegistry?.get?.('builtin-fsrs');
+    if (builtin && typeof builtin.flushPendingEvents === 'function') {
+      await builtin.flushPendingEvents();
+    }
     const svc = this._analyticsService;
     if (svc?.eventStore && typeof svc.eventStore.flush === 'function') {
       await svc.eventStore.flush();
+    }
+  }
+
+  async replayPendingCardEvents() {
+    try {
+      const builtin = this.getCardSchedulerRegistry().get('builtin-fsrs');
+      if (builtin && typeof builtin.replayPendingEvents === 'function') {
+        return await builtin.replayPendingEvents();
+      }
+      return { replayed: 0, cleared: 0, failed: 0, remaining: 0 };
+    } catch (error) {
+      console.warn('[MemoFlow] replay pending card events failed', error);
+      return { replayed: 0, cleared: 0, failed: 1, remaining: 0 };
     }
   }
 
@@ -401,12 +419,30 @@ class MemoFlowPlugin extends BasePlugin {
   getCardSchedulerRegistry() {
     if (!this._cardSchedulerRegistry) {
       this._cardSchedulerRegistry = createCardSchedulerRegistry({ plugin: this });
-      // Agent 2 <-> Agent 4: persist card review/forget events into sharded JSONL log (never data.json).
-      const analyticsHook = this.getAnalyticsService().createCardReviewHook();
-      this._cardSchedulerRegistry.onReviewEvent(event => {
-        Promise.resolve(analyticsHook(event)).catch(error => {
-          console.warn('[MemoFlow] review event log write failed', error);
+      // Agent 2 <-> Agent 4: persist card review/forget/undo events into sharded JSONL log (never data.json)
+      // through the durable outbox so crashes before/after log write replay without re-scoring.
+      const analytics = this.getAnalyticsService();
+      const analyticsHook = analytics.createCardReviewHook();
+      const builtin = this._cardSchedulerRegistry.get('builtin-fsrs');
+      if (builtin && typeof builtin.setPendingEventSink === 'function') {
+        builtin.setPendingEventSink(async entry => {
+          if (entry?.eventType === 'undo' && entry?.targetEventId) {
+            return analytics.eventStore.appendUndo(entry, entry.targetEventId);
+          }
+          return analytics.eventStore.append(entry);
         });
+      }
+      this._cardSchedulerRegistry.onReviewEvent(event => {
+        const pendingIds = builtin && typeof builtin.getPendingEventIds === 'function'
+          ? builtin.getPendingEventIds()
+          : [];
+        if (event?.eventId && pendingIds.includes(event.eventId)) {
+          // Handled by builtin.flushPendingEvents() triggered right after commit.
+        } else {
+          Promise.resolve(analyticsHook(event)).catch(error => {
+            console.warn('[MemoFlow] review event log write failed', error);
+          });
+        }
         // Agent 2 <-> Agent 3: async one-way projection of 6 card summary properties (non-blocking).
         this._triggerCardNoteProjectionAsync({
           filePath: event?.filePath || null,
@@ -3230,12 +3266,13 @@ class MemoFlowPlugin extends BasePlugin {
     return scheduler.isNoteDue(file, this._fsrsTodayIso(todayInput));
   }
 
-  async gradeFsrsSubCard(file, cardId, rating, todayInput = new Date()) {
+  async gradeFsrsSubCard(file, cardId, rating, todayInput = new Date(), options = {}) {
     if (!file || !cardId) return null;
     const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
     const result = await scheduler.review(cardId, rating, {
+      ...options,
       file,
-      dateIso: this._fsrsTodayIso(todayInput),
+      dateIso: options.reviewDay || options.dateIso || this._fsrsTodayIso(todayInput),
     });
     this._scheduleStatusBarRefresh?.(0);
     return result;
@@ -3305,6 +3342,7 @@ class MemoFlowPlugin extends BasePlugin {
         const schedUndo = await scheduler.undoReview(storedEvent.eventId, {
           ...options,
           event: storedEvent,
+          skipPendingUndo: true,
         });
         if (!schedUndo?.ok) return schedUndo;
 
