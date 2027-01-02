@@ -1,6 +1,6 @@
 'use strict';
 
-const { Platform, Notice, MarkdownView, TFile, setIcon } = require('obsidian');
+const { Platform, Notice, MarkdownView, TFile, Menu, setIcon } = require('obsidian');
 const BasePlugin = require('../main.js');
 const dateCore = require('../date-core.js');
 const hierarchy = require('./data/hierarchy.js');
@@ -83,7 +83,15 @@ class MemoFlowPlugin extends BasePlugin {
     this._superMemoWiring = attachSuperMemoWiring(this);
     this.getAnalyticsService();
     this.getCardSchedulerRegistry();
-    this.addRibbonIcon('play', 'MemoFlow：开始今日学习', () => { void this.startLearning(); });
+    const ribbonEl = this.addRibbonIcon('layout-dashboard', 'MemoFlow：打开学习面板（右键更多操作）', () => {
+      void this.openMemoFlow();
+    });
+    if (ribbonEl && typeof ribbonEl.addEventListener === 'function') {
+      ribbonEl.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        this._openRibbonMenu(event);
+      });
+    }
     if (typeof this.addStatusBarItem === 'function') {
       const statusBarEl = this.addStatusBarItem();
       statusBarEl?.addClass?.('mod-clickable', 'mf-status-bar-pill');
@@ -611,6 +619,35 @@ class MemoFlowPlugin extends BasePlugin {
     }
     this._obsidianInterop?.dispose?.();
     if (typeof super.onunload === 'function') await super.onunload();
+  }
+
+  _openRibbonMenu(event) {
+    if (typeof Menu !== 'function') return false;
+    const menu = new Menu();
+    if (typeof menu.addItem !== 'function') return false;
+    menu.addItem(item => item
+      .setTitle('打开 MemoFlow 面板')
+      .setIcon('layout-dashboard')
+      .onClick(() => { void this.openMemoFlow(); }));
+    menu.addItem(item => item
+      .setTitle('开始今日学习')
+      .setIcon('play')
+      .onClick(() => { void this.startLearning(); }));
+    menu.addItem(item => item
+      .setTitle('卡片复习')
+      .setIcon('layers')
+      .onClick(() => { void this.openCardReview(); }));
+    if (typeof menu.addSeparator === 'function') menu.addSeparator();
+    menu.addItem(item => item
+      .setTitle('打开学习队列')
+      .setIcon('list-ordered')
+      .onClick(() => { void this._activateQueueView?.(); }));
+    if (typeof menu.showAtMouseEvent === 'function' && event) {
+      menu.showAtMouseEvent(event);
+    } else if (typeof menu.showAtPosition === 'function') {
+      menu.showAtPosition({ x: event?.clientX ?? 0, y: event?.clientY ?? 0 });
+    }
+    return menu;
   }
 
   async openMemoFlow() {
