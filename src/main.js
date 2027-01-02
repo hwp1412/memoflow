@@ -1293,8 +1293,12 @@ class MemoFlowPlugin extends BasePlugin {
       const ctx = this._sourceAdapterContext({ sourceFile: file });
       const adapter = this._getSourceRegistry().resolveForFrontmatter(fm, ctx);
       if (adapter && adapter.kind !== 'md' && typeof adapter.openSource === 'function') {
-        await adapter.openSource(file, fm, ctx);
-        return;
+        const openResult = await adapter.openSource(file, fm, ctx);
+        if (openResult && openResult.ok !== false) {
+          return openResult;
+        }
+        const missingTarget = openResult?.targetPath || fm?.pdf_vault_path || fm?.pdf_path || file.path;
+        new Notice(`未找到目标文件（${missingTarget}），已回退打开 Markdown 笔记壳。`, 8000);
       }
     }
     const result = await super._openLearningFile(file, type, readPointLine);
