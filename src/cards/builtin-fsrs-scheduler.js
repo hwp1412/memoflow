@@ -102,16 +102,39 @@ function cloneState(state) {
   return state && typeof state === 'object' ? { ...state } : null;
 }
 
+function readStateVersion(state) {
+  return Number.isInteger(state?.stateVersion) && state.stateVersion >= 0 ? state.stateVersion : 0;
+}
+
 function statesMatch(a, b) {
   if (!a && !b) return true;
   if (!a || !b) return false;
-  return a.state === b.state
+  const baseMatch = a.state === b.state
     && a.due === b.due
     && Number(a.stability || 0) === Number(b.stability || 0)
     && Number(a.difficulty || 0) === Number(b.difficulty || 0)
     && Number(a.reps || 0) === Number(b.reps || 0)
     && Number(a.lapses || 0) === Number(b.lapses || 0)
     && a.lastReview === b.lastReview;
+  if (!baseMatch) return false;
+  if (Number.isInteger(a.stateVersion) && Number.isInteger(b.stateVersion)) {
+    return a.stateVersion === b.stateVersion;
+  }
+  return true;
+}
+
+function statesMatchForReconcile(actual, target) {
+  if (!actual && !target) return true;
+  if (!actual || !target) return false;
+  if (!statesMatch(actual, target)) return false;
+  if ((actual.dueAt ?? null) !== (target.dueAt ?? null)) return false;
+  if (target.stateVersion !== undefined && readStateVersion(actual) !== readStateVersion(target)) {
+    return false;
+  }
+  if (target.lastEventId !== undefined && (actual.lastEventId ?? null) !== (target.lastEventId ?? null)) {
+    return false;
+  }
+  return true;
 }
 
 function explainFsrsTransition({ ratingName, prev, result }) {
@@ -133,6 +156,7 @@ class BuiltInFsrsScheduler {
     if (typeof onReviewEvent === 'function') this._listeners.add(onReviewEvent);
     this._undoJournal = new Map();
     this._parseDiagnostics = new Map();
+    this._uncertainCards = new Map();
     this._storeRevision = 0;
   }
 
@@ -557,6 +581,216 @@ class BuiltInFsrsScheduler {
     return null;
   }
 
+  async _readPersistedSettings() {
+    try {
+      if (this.plugin?.pluginData && typeof this.plugin.pluginData.read === 'function') {
+        const data = await this.plugin.pluginData.read('settings');
+        if (data == null) return { ok: true, settings: {} };
+        if (typeof data !== 'object' || Array.isArray(data)) {
+          return { ok: false, error: new Error('persisted settings is not an object') };
+        }
+        return { ok: true, settings: data };
+      }
+      if (typeof this.plugin?.loadData === 'function') {
+        const data = await this.plugin.loadData();
+        if (data == null) return { ok: true, settings: {} };
+        if (typeof data !== 'object' || Array.isArray(data)) {
+          return { ok: false, error: new Error('persisted data is not an object') };
+        }
+        return { ok: true, settings: data };
+      }
+      return { ok: false, error: new Error('no settings reader available') };
+    } catch (error) {
+      return { ok: false, error };
+    }
+  }
+
+  _captureStoreKeys(store, keys) {
+    const entries = {};
+    for (const key of keys) {
+      if (!key) continue;
+      const existed = Object.prototype.hasOwnProperty.call(store, key);
+      entries[key] = { existed, value: existed ? cloneState(store[key]) : null };
+    }
+    return entries;
+  }
+
+  _applyStoreKeys(store, updates) {
+    for (const [key, spec] of Object.entries(updates)) {
+      if (!key) continue;
+      if (!spec || spec.absent) delete store[key];
+      else store[key] = cloneState(spec.state);
+    }
+  }
+
+  _restoreStoreKeys(store, snapshot) {
+    for (const [key, entry] of Object.entries(snapshot)) {
+      if (entry.existed) store[key] = cloneState(entry.value);
+      else delete store[key];
+    }
+  }
+
+  _matchesExpectedSlots(persistedStore, expectedSlots) {
+    const targetStore = persistedStore && typeof persistedStore === 'object' ? persistedStore : {};
+    for (const [key, spec] of Object.entries(expectedSlots)) {
+      const hasKey = Object.prototype.hasOwnProperty.call(targetStore, key);
+      const actual = hasKey ? targetStore[key] : null;
+      if (!spec || spec.absent) {
+        if (actual != null) return false;
+      } else if (!statesMatchForReconcile(actual, spec.state)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async _commitStoreMutation({
+    store,
+    canonicalCardId,
+    keys = [],
+    nextSlots = {},
+    prevExpectedSlots = {},
+    nextExpectedSlots = {},
+    mutateExtra = null,
+    rollbackExtra = null,
+    verifyExtra = null,
+    filePath = null,
+  }) {
+    const trackedKeys = Array.from(new Set([canonicalCardId, ...keys].filter(Boolean)));
+    const prevSnapshot = this._captureStoreKeys(store, trackedKeys);
+
+    this._applyStoreKeys(store, nextSlots);
+    if (typeof mutateExtra === 'function') mutateExtra();
+
+    const finishSuccess = ({ verified = false, reconciled = false } = {}) => {
+      this._uncertainCards.delete(canonicalCardId);
+      this._storeRevision += 1;
+      if (filePath) this.scanner.invalidate(filePath);
+      if (typeof this.plugin?._invalidateIRCollection === 'function') {
+        this.plugin._invalidateIRCollection(false);
+      }
+      return {
+        ok: true,
+        status: 'applied',
+        persisted: true,
+        verified,
+        ...(reconciled ? { reconciled: true } : {}),
+      };
+    };
+
+    const rollbackMemory = () => {
+      this._restoreStoreKeys(store, prevSnapshot);
+      if (typeof rollbackExtra === 'function') rollbackExtra();
+    };
+
+    if (typeof this.plugin?.saveSettings !== 'function') {
+      return finishSuccess({ verified: false });
+    }
+
+    let saveRes;
+    let saveError = null;
+    try {
+      saveRes = await this.plugin.saveSettings();
+    } catch (error) {
+      saveError = error;
+    }
+
+    if (!saveError && (saveRes === undefined || (saveRes && saveRes.ok === true))) {
+      return finishSuccess({ verified: saveRes?.verified === true });
+    }
+
+    const definiteNotWritten = (
+      (!saveError && saveRes && saveRes.ok === false && saveRes.writesAttempted === false && saveRes.uncertain !== true)
+      || (saveError && saveError.writesAttempted === false)
+    );
+    if (definiteNotWritten) {
+      rollbackMemory();
+      return {
+        ok: false,
+        status: 'failed',
+        persisted: false,
+        uncertain: false,
+        code: saveRes?.code || saveError?.code || 'E_PERSIST_PREWRITE',
+        message: saveRes?.message || saveError?.message || '卡片状态保存失败（未写入磁盘），已保留原状态，请重试。',
+      };
+    }
+
+    // Unknown persistence outcome: do NOT blindly call saveSettings() to roll back.
+    // Read back persisted storage and reconcile against both the new and old values.
+    const readBack = await this._readPersistedSettings();
+    const failCode = saveRes?.code || saveError?.code || 'E_PERSIST_WRITE_UNKNOWN';
+    if (readBack.ok) {
+      const persistedStore = readBack.settings?.fsrs_store || {};
+      const extraMatchesNew = typeof verifyExtra === 'function' ? verifyExtra(readBack.settings, 'new') : true;
+      const matchesNew = this._matchesExpectedSlots(persistedStore, nextExpectedSlots) && extraMatchesNew;
+      if (matchesNew) {
+        return finishSuccess({ verified: true, reconciled: true });
+      }
+      const matchesOld = this._matchesExpectedSlots(persistedStore, prevExpectedSlots);
+      if (matchesOld) {
+        rollbackMemory();
+        this._uncertainCards.delete(canonicalCardId);
+        return {
+          ok: false,
+          status: 'failed',
+          persisted: false,
+          uncertain: false,
+          reconciled: true,
+          code: failCode,
+          message: '核对存储确认本次操作未写入磁盘，已保持原状态，请重试。',
+        };
+      }
+      this._uncertainCards.set(canonicalCardId, {
+        prevExpectedSlots,
+        nextExpectedSlots,
+        code: 'E_PERSIST_STATE_DIVERGED',
+        at: new Date().toISOString(),
+      });
+      return {
+        ok: false,
+        status: 'conflict',
+        persisted: null,
+        uncertain: true,
+        code: 'E_PERSIST_STATE_DIVERGED',
+        message: '核对存储发现卡片状态与预期新旧值均不一致，请刷新后核对。',
+      };
+    }
+
+    this._uncertainCards.set(canonicalCardId, {
+      prevExpectedSlots,
+      nextExpectedSlots,
+      code: failCode,
+      at: new Date().toISOString(),
+    });
+    return {
+      ok: false,
+      status: 'uncertain',
+      persisted: null,
+      uncertain: true,
+      code: failCode,
+      message: '卡片状态保存结果未知且无法读回核对，核实前不会计入成功或进入下一题。',
+    };
+  }
+
+  async reconcileUncertainCard(cardId) {
+    const entry = this._uncertainCards.get(cardId);
+    if (!entry) return { ok: true, status: 'clear', uncertain: false };
+    const readBack = await this._readPersistedSettings();
+    if (!readBack.ok) {
+      return { ok: false, status: 'uncertain', uncertain: true, code: entry.code };
+    }
+    const persistedStore = readBack.settings?.fsrs_store || {};
+    if (this._matchesExpectedSlots(persistedStore, entry.nextExpectedSlots)) {
+      this._uncertainCards.delete(cardId);
+      return { ok: true, status: 'applied', uncertain: false, reconciled: true };
+    }
+    if (this._matchesExpectedSlots(persistedStore, entry.prevExpectedSlots)) {
+      this._uncertainCards.delete(cardId);
+      return { ok: true, status: 'reverted', uncertain: false, reconciled: true };
+    }
+    return { ok: false, status: 'conflict', uncertain: true, code: 'E_PERSIST_STATE_DIVERGED' };
+  }
+
   async review(cardId, rating, options = {}) {
     if (!cardId) throw new TypeError('cardId is required');
     const normalizedRating = fsrs.engine.normalizeRating(rating);
@@ -575,26 +809,53 @@ class BuiltInFsrsScheduler {
       return { ok: false, ...conflict };
     }
     const prevState = lookup.state || fsrs.engine.createNewCardState();
-
-    const result = fsrs.engine.scheduleCard(prevState, normalizedRating, dateIso, cfg);
-
-    // Persist under canonical ID; remove stale legacy alias if we upgraded to stable mf_id::subCardId.
-    lookup.store[lookup.canonicalCardId] = result.card;
-    if (lookup.legacyCardId && lookup.legacyCardId !== lookup.canonicalCardId && Object.prototype.hasOwnProperty.call(lookup.store, lookup.legacyCardId)) {
-      delete lookup.store[lookup.legacyCardId];
-    }
-
-    this._storeRevision += 1;
-    if (lookup.filePath) this.scanner.invalidate(lookup.filePath);
-    if (typeof this.plugin?.saveSettings === 'function') {
-      await this.plugin.saveSettings();
-    }
-    if (typeof this.plugin?._invalidateIRCollection === 'function') {
-      this.plugin._invalidateIRCollection(false);
-    }
-
+    const prevVersion = readStateVersion(prevState);
     const eventId = options.eventId || generateUuidV4();
     const reviewedAt = options.reviewedAt || new Date().toISOString();
+
+    const result = fsrs.engine.scheduleCard(prevState, normalizedRating, dateIso, cfg);
+    const nextCard = {
+      ...result.card,
+      stateVersion: prevVersion + 1,
+      lastEventId: eventId,
+    };
+
+    const nextSlots = {
+      [lookup.canonicalCardId]: { state: nextCard },
+    };
+    const keys = [lookup.canonicalCardId];
+    const prevExpectedSlots = lookup.hadStoredState
+      ? { [lookup.storageKey]: { state: prevState } }
+      : { [lookup.canonicalCardId]: { absent: true } };
+    const nextExpectedSlots = {
+      [lookup.canonicalCardId]: { state: nextCard },
+    };
+    if (lookup.legacyCardId && lookup.legacyCardId !== lookup.canonicalCardId) {
+      keys.push(lookup.legacyCardId);
+      if (Object.prototype.hasOwnProperty.call(lookup.store, lookup.legacyCardId)) {
+        nextSlots[lookup.legacyCardId] = { absent: true };
+        nextExpectedSlots[lookup.legacyCardId] = { absent: true };
+      }
+    }
+
+    const commit = await this._commitStoreMutation({
+      store: lookup.store,
+      canonicalCardId: lookup.canonicalCardId,
+      keys,
+      nextSlots,
+      prevExpectedSlots,
+      nextExpectedSlots,
+      filePath: lookup.filePath,
+    });
+    if (!commit.ok) {
+      return {
+        ok: false,
+        ...commit,
+        cardId: lookup.canonicalCardId,
+        previousState: cloneState(prevState),
+      };
+    }
+
     const event = {
       schemaVersion: 1,
       eventId,
@@ -609,8 +870,8 @@ class BuiltInFsrsScheduler {
       scheduler: this.id,
       algorithmVersion: this.algorithmVersion,
       previousState: cloneState(prevState),
-      nextState: cloneState(result.card),
-      explain: explainFsrsTransition({ ratingName, prev: prevState, result }),
+      nextState: cloneState(nextCard),
+      explain: explainFsrsTransition({ ratingName, prev: prevState, result: { ...result, card: nextCard } }),
       undoneByEventId: null,
     };
 
@@ -622,7 +883,7 @@ class BuiltInFsrsScheduler {
       filePath: lookup.filePath,
       hadStoredState: lookup.hadStoredState,
       previousState: cloneState(prevState),
-      nextState: cloneState(result.card),
+      nextState: cloneState(nextCard),
       undoneByEventId: null,
       event,
     });
@@ -631,8 +892,9 @@ class BuiltInFsrsScheduler {
 
     return {
       ok: true,
+      ...(commit.reconciled ? { reconciled: true } : {}),
       cardId: lookup.canonicalCardId,
-      card: result.card,
+      card: nextCard,
       intervalDays: result.intervalDays,
       scheduledMinutes: result.scheduledMinutes,
       retrievability: result.retrievability,
@@ -640,7 +902,7 @@ class BuiltInFsrsScheduler {
       usedShortTermFormula: result.usedShortTermFormula,
       algorithmVersion: this.algorithmVersion,
       previousState: cloneState(prevState),
-      nextState: cloneState(result.card),
+      nextState: cloneState(nextCard),
       event,
     };
   }
@@ -693,32 +955,53 @@ class BuiltInFsrsScheduler {
       };
     }
 
+    const restoredKey = record.storageKey || record.cardId;
+    const keys = [record.cardId];
+    const nextSlots = {};
+    const prevExpectedSlots = { [record.cardId]: current ? { state: current } : { absent: true } };
+    const nextExpectedSlots = {};
     let restoredState = null;
+
     if (!record.hadStoredState) {
-      delete store[record.cardId];
+      nextSlots[record.cardId] = { absent: true };
+      nextExpectedSlots[record.cardId] = { absent: true };
       restoredState = fsrs.engine.createNewCardState();
     } else {
-      const restoredKey = record.storageKey || record.cardId;
-      store[restoredKey] = cloneState(record.previousState);
-      if (restoredKey !== record.cardId) delete store[record.cardId];
+      keys.push(restoredKey);
+      nextSlots[restoredKey] = { state: cloneState(record.previousState) };
+      nextExpectedSlots[restoredKey] = { state: cloneState(record.previousState) };
+      if (restoredKey !== record.cardId) {
+        nextSlots[record.cardId] = { absent: true };
+        nextExpectedSlots[record.cardId] = { absent: true };
+      }
       restoredState = cloneState(record.previousState);
+    }
+
+    const commit = await this._commitStoreMutation({
+      store,
+      canonicalCardId: record.cardId,
+      keys,
+      nextSlots,
+      prevExpectedSlots,
+      nextExpectedSlots,
+      filePath: record.filePath,
+    });
+    if (!commit.ok) {
+      return {
+        ok: false,
+        ...commit,
+        eventId: id,
+        cardId: record.cardId,
+      };
     }
 
     const undoEventId = options.undoEventId || generateUuidV4();
     record.undoneByEventId = undoEventId;
     if (record.event) record.event.undoneByEventId = undoEventId;
 
-    this._storeRevision += 1;
-    if (record.filePath) this.scanner.invalidate(record.filePath);
-    if (typeof this.plugin?.saveSettings === 'function') {
-      await this.plugin.saveSettings();
-    }
-    if (typeof this.plugin?._invalidateIRCollection === 'function') {
-      this.plugin._invalidateIRCollection(false);
-    }
-
     return {
       ok: true,
+      ...(commit.reconciled ? { reconciled: true } : {}),
       eventId: id,
       undoEventId,
       cardId: record.cardId,
@@ -741,29 +1024,56 @@ class BuiltInFsrsScheduler {
       return { ok: false, ...conflict };
     }
     const prevState = lookup.state || fsrs.engine.createNewCardState();
-    const nextState = fsrs.engine.forgetCard(prevState, {
+    const prevVersion = readStateVersion(prevState);
+    const eventId = options.eventId || generateUuidV4();
+    const reviewedAt = options.reviewedAt || new Date().toISOString();
+    const baseNext = fsrs.engine.forgetCard(prevState, {
       resetCount: options.resetCount !== false,
     });
+    const nextState = options.removeFromStore === true
+      ? baseNext
+      : { ...baseNext, stateVersion: prevVersion + 1, lastEventId: eventId };
+
+    const keys = [lookup.canonicalCardId];
+    const nextSlots = {};
+    const prevExpectedSlots = lookup.hadStoredState
+      ? { [lookup.storageKey]: { state: prevState } }
+      : { [lookup.canonicalCardId]: { absent: true } };
+    const nextExpectedSlots = {};
 
     if (options.removeFromStore === true) {
-      delete lookup.store[lookup.canonicalCardId];
+      nextSlots[lookup.canonicalCardId] = { absent: true };
+      nextExpectedSlots[lookup.canonicalCardId] = { absent: true };
     } else {
-      lookup.store[lookup.canonicalCardId] = nextState;
+      nextSlots[lookup.canonicalCardId] = { state: nextState };
+      nextExpectedSlots[lookup.canonicalCardId] = { state: nextState };
     }
-    if (lookup.legacyCardId && lookup.legacyCardId !== lookup.canonicalCardId && Object.prototype.hasOwnProperty.call(lookup.store, lookup.legacyCardId)) {
-      delete lookup.store[lookup.legacyCardId];
-    }
-
-    this._storeRevision += 1;
-    if (lookup.filePath) this.scanner.invalidate(lookup.filePath);
-    if (typeof this.plugin?.saveSettings === 'function') {
-      await this.plugin.saveSettings();
-    }
-    if (typeof this.plugin?._invalidateIRCollection === 'function') {
-      this.plugin._invalidateIRCollection(false);
+    if (lookup.legacyCardId && lookup.legacyCardId !== lookup.canonicalCardId) {
+      keys.push(lookup.legacyCardId);
+      if (Object.prototype.hasOwnProperty.call(lookup.store, lookup.legacyCardId)) {
+        nextSlots[lookup.legacyCardId] = { absent: true };
+        nextExpectedSlots[lookup.legacyCardId] = { absent: true };
+      }
     }
 
-    const eventId = options.eventId || generateUuidV4();
+    const commit = await this._commitStoreMutation({
+      store: lookup.store,
+      canonicalCardId: lookup.canonicalCardId,
+      keys,
+      nextSlots,
+      prevExpectedSlots,
+      nextExpectedSlots,
+      filePath: lookup.filePath,
+    });
+    if (!commit.ok) {
+      return {
+        ok: false,
+        ...commit,
+        cardId: lookup.canonicalCardId,
+        previousState: cloneState(prevState),
+      };
+    }
+
     const event = {
       schemaVersion: 1,
       eventId,
@@ -771,7 +1081,7 @@ class BuiltInFsrsScheduler {
       entityId: lookup.canonicalCardId,
       noteId: lookup.noteId,
       filePath: lookup.filePath,
-      reviewedAt: options.reviewedAt || new Date().toISOString(),
+      reviewedAt,
       reviewDay: dateIso,
       rating: 'forget',
       durationMs: null,
@@ -800,6 +1110,7 @@ class BuiltInFsrsScheduler {
 
     return {
       ok: true,
+      ...(commit.reconciled ? { reconciled: true } : {}),
       cardId: lookup.canonicalCardId,
       card: nextState,
       previousState: cloneState(prevState),

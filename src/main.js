@@ -3259,12 +3259,84 @@ class MemoFlowPlugin extends BasePlugin {
         : await analytics.eventStore.getLatestEvent(targetCardId, { onlyUndoable: true });
 
       if (storedEvent) {
-        const undoRes = await analytics.undoReviewById(storedEvent.eventId, options);
-        if (!undoRes?.ok) return undoRes;
-
-        if (typeof scheduler?.markEventUndone === 'function') {
-          scheduler.markEventUndone(storedEvent.eventId, undoRes.undoEvent?.eventId || null);
+        if (storedEvent.eventType === 'undo' || storedEvent.rating === 'undo') {
+          return {
+            ok: false,
+            code: 'E_CANNOT_UNDO_UNDO_EVENT',
+            message: '不能对撤销补偿记录再次执行撤销。',
+            targetEventId: storedEvent.eventId,
+          };
         }
+        if (storedEvent.undoneByEventId != null) {
+          return {
+            ok: false,
+            code: 'E_ALREADY_UNDONE',
+            message: `复习事件 ${storedEvent.eventId} 已被事件 ${storedEvent.undoneByEventId} 撤销。`,
+            targetEventId: storedEvent.eventId,
+            undoneByEventId: storedEvent.undoneByEventId,
+          };
+        }
+        if (storedEvent.entityKind !== 'card') {
+          return {
+            ok: false,
+            code: 'E_UNSUPPORTED_ENTITY_KIND',
+            message: '卡片评分撤销服务仅支持 card 实体。',
+            targetEventId: storedEvent.eventId,
+          };
+        }
+        const { events: activeEvents } = await analytics.eventStore.query({
+          entityId: storedEvent.entityId,
+          includeUndone: false,
+          includeUndoEvents: false,
+        });
+        const latestActive = activeEvents.length ? activeEvents[activeEvents.length - 1] : null;
+        if (latestActive && latestActive.eventId !== storedEvent.eventId) {
+          return {
+            ok: false,
+            code: 'E_SUBSEQUENT_REVIEW_EXISTS',
+            message: '该卡片在此事件之后已有更新的有效复习记录，已拒绝撤销以避免覆盖后续复习。',
+            targetEventId: storedEvent.eventId,
+            blockingEventId: latestActive.eventId,
+          };
+        }
+
+        // Persist the restored card state with receipt & read-back check FIRST.
+        // Never write a compensating undo log if state restoration was not confirmed.
+        const schedUndo = await scheduler.undoReview(storedEvent.eventId, {
+          ...options,
+          event: storedEvent,
+        });
+        if (!schedUndo?.ok) return schedUndo;
+
+        const timestamp = options.nowIso || new Date().toISOString();
+        const reviewDay = timestamp.slice(0, 10);
+        const compensationEvent = {
+          schemaVersion: 1,
+          eventId: schedUndo.undoEventId,
+          eventType: 'undo',
+          targetEventId: storedEvent.eventId,
+          entityKind: 'card',
+          entityId: storedEvent.entityId,
+          noteId: storedEvent.noteId ?? null,
+          reviewedAt: timestamp,
+          reviewDay,
+          rating: 'undo',
+          durationMs: 0,
+          scheduler: storedEvent.scheduler,
+          algorithmVersion: storedEvent.algorithmVersion,
+          previousState: storedEvent.nextState ? JSON.parse(JSON.stringify(storedEvent.nextState)) : null,
+          nextState: schedUndo.restoredState ? JSON.parse(JSON.stringify(schedUndo.restoredState)) : null,
+          explain: options.reason || `撤销卡片评分（原评分：${storedEvent.rating}，事件 ${storedEvent.eventId}），已恢复至评分前状态。`,
+          undoneByEventId: null,
+        };
+        let undoEvent = compensationEvent;
+        try {
+          const appended = await analytics.eventStore.appendUndo(compensationEvent, storedEvent.eventId);
+          undoEvent = appended?.event || compensationEvent;
+        } catch (error) {
+          console.warn('[MemoFlow] undo compensating log write failed after state restore', error);
+        }
+
         const resolvedFile = this._resolveCardFileForProjection({
           file: options.file || null,
           filePath: options.filePath || null,
@@ -3272,12 +3344,6 @@ class MemoFlowPlugin extends BasePlugin {
         });
         if (typeof scheduler?.invalidateCache === 'function') {
           scheduler.invalidateCache(resolvedFile?.path || options.filePath || null);
-        }
-        if (typeof this.saveSettings === 'function') {
-          await this.saveSettings();
-        }
-        if (typeof this._invalidateIRCollection === 'function') {
-          this._invalidateIRCollection(false);
         }
         this._triggerCardNoteProjectionAsync({
           file: resolvedFile,
@@ -3288,10 +3354,10 @@ class MemoFlowPlugin extends BasePlugin {
         return {
           ok: true,
           eventId: storedEvent.eventId,
-          undoEventId: undoRes.undoEvent?.eventId || null,
-          undoEvent: undoRes.undoEvent || null,
+          undoEventId: undoEvent.eventId,
+          undoEvent,
           cardId: storedEvent.entityId,
-          restoredState: undoRes.restoredState,
+          restoredState: schedUndo.restoredState,
         };
       }
     }

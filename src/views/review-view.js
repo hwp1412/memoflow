@@ -796,17 +796,31 @@ class MemoFlowReviewView extends ItemView {
     this.busy = true;
     const { file, fm, card, scheduler } = ctx;
     const todayIso = this._todayIso();
-    const result = typeof scheduler?.review === 'function'
-      ? await scheduler.review(card.cardId, rating, { file, fm, dateIso: todayIso })
-      : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, todayIso);
-    if (result?.blocked && result?.code === 'E_DUPLICATE_MF_ID') {
-      new Notice(result.message || '检测到重复 mf_id，已阻断本次 FSRS 写入。', 8000);
+    let result;
+    try {
+      result = typeof scheduler?.review === 'function'
+        ? await scheduler.review(card.cardId, rating, { file, fm, dateIso: todayIso })
+        : await this.plugin.gradeFsrsSubCard(file, card.cardId, rating, todayIso);
+    } catch (error) {
+      console.error('[MemoFlow] card review failed', error);
+      new Notice(`卡片评分失败：${error.message || '未知错误'}。已保留当前卡片，请重试。`, 9000);
+      this._preferredCardId = card.cardId;
+      this._preserveAnswerOnNextRender = true;
+      this.busy = false;
+      await this.render();
+      return;
+    }
+    if (!result || result.ok !== true) {
+      const msg = result?.message || result?.reason || '卡片评分未能确认保存，已保留当前卡片，请核对后重试。';
+      new Notice(msg, 9000);
+      this._preferredCardId = card.cardId;
+      this._preserveAnswerOnNextRender = true;
       this.busy = false;
       await this.render();
       return;
     }
     this.plugin._scheduleStatusBarRefresh?.(0);
-    if (result?.ok && result?.event?.eventId) {
+    if (result?.event?.eventId) {
       this._lastCardReview = {
         eventId: result.event.eventId,
         cardId: result.cardId || card.cardId,
