@@ -40,7 +40,7 @@ const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
 const { resolveMobilePdfTarget } = require('./platform/pdf.js');
 const { attachObsidianInterop } = require('./integration/obsidian-interop-wiring.js');
 const { attachSuperMemoWiring } = require('./integration/supermemo-wiring.js');
-const { resolveGradeOutcome } = require('./integration/reading-actions-host.js');
+const { resolveGradeOutcome, previewReadingGradeActions } = require('./integration/reading-actions-host.js');
 const { createAnalyticsService } = require('./analytics/dashboard-adapter.js');
 
 const READER_TYPES = new Set(['source', 'extract', 'card']);
@@ -1523,7 +1523,7 @@ class MemoFlowPlugin extends BasePlugin {
     const next = this._nextSessionTarget(file.path);
     try {
       if (
-        ['grade', 'complete', 'skip', 'postpone', 'dismiss', 'mark-done'].includes(action)
+        ['grade', 'complete', 'grade-hold', 'grade-soon', 'skip', 'postpone', 'dismiss', 'mark-done'].includes(action)
         && fm.type === 'source'
         && (fm.pdf_path || fm.pdf_vault_path || fm.source_type === 'pdf')
       ) {
@@ -1575,24 +1575,32 @@ class MemoFlowPlugin extends BasePlugin {
           await this.openPdfForSource(file);
           return;
         case 'grade':
-        case 'complete': {
+        case 'complete':
+        case 'grade-hold':
+        case 'grade-soon': {
           if (fm.type === 'card') {
             new Notice('卡片复习由内置 FSRS 管理；请点击「复习此卡」或用「下一项」继续。');
             return;
           }
-          if (typeof this._resolveEligibleSessionCandidate === 'function') {
+          if (typeof this._resolveEligibleSessionCandidate === 'function' && this.app?.vault?.getAbstractFileByPath) {
             const verdict = this._resolveEligibleSessionCandidate(file.path, { intent: 'explicit' });
-            if (verdict && !verdict.eligible) {
+            const shouldBlock = verdict && !verdict.eligible && (
+              verdict.reason !== 'E_TOPIC_NOT_WRITABLE'
+              || Boolean(fm.mf_id)
+              || this._sessionRuntime?.intent === 'explicit'
+            );
+            if (shouldBlock) {
               new Notice(verdict.message || '当前主题状态不可评阅。', 7000);
               return;
             }
           }
+          const gradeAction = action === 'grade-hold' ? 'HOLD' : (action === 'grade-soon' ? 'SOON' : 'ADVANCED');
           const expectedRevision = Number.isInteger(fm.mf_revision) ? fm.mf_revision : null;
-          const graded = await this._gradeTopic(file, fm, this._todayKey());
+          const graded = await this._gradeTopic(file, fm, this._todayKey(), { action: gradeAction });
           if (this._isStaleReadingAction(actionToken, activePathBefore, file)) return;
           const latestFm = this.app?.metadataCache?.getFileCache?.(file)?.frontmatter || fm;
           const decision = resolveGradeOutcome(graded, {
-            action: 'ADVANCED',
+            action: gradeAction,
             topicId: fm.mf_id ?? null,
             expectedRevision,
             currentRevision: Number.isInteger(latestFm?.mf_revision) ? latestFm.mf_revision : null,
@@ -1751,7 +1759,7 @@ class MemoFlowPlugin extends BasePlugin {
       add('延后 3 天', 'postpone', { days: 3 });
       add('延后 7 天', 'postpone', { days: 7 });
       add('移出队列', 'dismiss');
-      add('仅标记完成', 'mark-done');
+      add('仅标记完成（永久完成，不再复习）', 'mark-done');
       separator();
       add('打开 MemoFlow 总览', 'dashboard');
     } else {
@@ -1762,7 +1770,7 @@ class MemoFlowPlugin extends BasePlugin {
       add('延后 3 天', 'postpone', { days: 3 });
       add('延后 7 天', 'postpone', { days: 7 });
       add('移出队列', 'dismiss');
-      if (fm.type !== 'extract') add('仅标记完成', 'mark-done');
+      if (fm.type !== 'extract') add('仅标记完成（永久完成，不再复习）', 'mark-done');
       separator();
       add('打开 MemoFlow 总览', 'dashboard');
     }
@@ -1903,34 +1911,72 @@ class MemoFlowPlugin extends BasePlugin {
       addIconButton('layers', 'review-card', '复习此卡');
       addIconButton('arrow-right', 'skip', '下一步', { primary: true });
     } else {
+      const todayIso = typeof this._fsrsTodayIso === 'function'
+        ? this._fsrsTodayIso(new Date())
+        : (typeof this._mfUs1IsoToday === 'function' ? this._mfUs1IsoToday() : this._todayKey?.());
+      const previews = previewReadingGradeActions(fm, todayIso);
+      const annotateGradeBtn = (btn, actionKey, fallbackTitle) => {
+        if (btn.dataset) btn.dataset.mfGradeAction = actionKey;
+        btn.setAttribute?.('data-mf-grade-action', actionKey);
+        const infoPreview = previews?.[actionKey] || null;
+        if (infoPreview) {
+          if (btn.dataset) btn.dataset.mfNextDue = infoPreview.nextDue;
+          btn.setAttribute?.('data-mf-next-due', infoPreview.nextDue);
+          if (infoPreview.shortensInterval) {
+            if (btn.dataset) btn.dataset.mfShortens = 'true';
+            btn.setAttribute?.('data-mf-shortens', 'true');
+          }
+          btn.title = infoPreview.summary;
+        } else {
+          btn.title = fallbackTitle;
+        }
+        return btn;
+      };
+
       addIconButton('scissors', 'clipboard-extract', '摘录');
       const quickClozeBtn = addIconButton('brackets', 'quick-cloze', '一键挖空');
       quickClozeBtn.addEventListener('mousedown', event => event.preventDefault());
       addIconButton('square-plus', 'create-card', '制卡');
-      if (fm.type === 'extract') addIconButton('check', 'mark-done', '标记完成');
       const sep = document.createElement('span');
       sep.className = 'mf-bar-sep';
       sep.setAttribute?.('aria-hidden', 'true');
       actions.appendChild(sep);
       addIconButton('skip-forward', 'skip', '跳过');
-      const gradeBtn = addIconButton('arrow-right', 'grade', '下一步', { primary: true });
+      const soonLabel = previews?.SOON?.shortensInterval
+        ? `近期再读（间隔将从 ${previews.SOON.previousInterval} 天缩短为 ${previews.SOON.nextInterval} 天）`
+        : '近期再读';
+      const soonBtn = annotateGradeBtn(addIconButton('clock', 'grade-soon', soonLabel), 'SOON', '近期再读');
+      const holdBtn = annotateGradeBtn(addIconButton('pause', 'grade-hold', '保持'), 'HOLD', '保持当前间隔');
+      const gradeBtn = annotateGradeBtn(addIconButton('arrow-right', 'grade', '下一步', { primary: true }), 'ADVANCED', '推进并下一步');
       const gradeHold = this._getGradeHold?.(file.path) || null;
       if (gradeHold) {
         if (gradeHold.lockGrade) {
-          gradeBtn.disabled = true;
-          gradeBtn.classList.add('is-disabled');
-          if (gradeBtn.dataset) gradeBtn.dataset.mfGradeLocked = 'true';
-          gradeBtn.setAttribute?.('data-mf-grade-locked', 'true');
+          for (const btn of [soonBtn, holdBtn, gradeBtn]) {
+            btn.disabled = true;
+            btn.classList.add('is-disabled');
+            if (btn.dataset) btn.dataset.mfGradeLocked = 'true';
+            btn.setAttribute?.('data-mf-grade-locked', 'true');
+            btn.title = gradeHold.message || '评阅写入结果不确定，请先核对原事件';
+          }
           gradeBtn.setAttribute?.('aria-label', '评阅待核对（已暂时禁用）');
-          gradeBtn.title = gradeHold.message || '评阅写入结果不确定，请先核对原事件';
         } else if (gradeHold.status === 'conflict' || gradeHold.status === 'failed') {
-          gradeBtn.title = gradeHold.message || '';
+          gradeBtn.title = gradeHold.message || gradeBtn.title;
         }
         if (gradeHold.status === 'uncertain' || gradeHold.status === 'requires-manual-recovery') {
           const diagLabel = gradeHold.status === 'uncertain' ? '核对原事件与状态' : '打开诊断与恢复';
           const diagBtn = addIconButton('alert-triangle', 'grade-diagnostics', diagLabel);
           diagBtn.title = gradeHold.message || diagLabel;
         }
+      }
+      if (fm.type === 'extract') {
+        const termSep = document.createElement('span');
+        termSep.className = 'mf-bar-sep mf-bar-sep-terminal';
+        termSep.setAttribute?.('aria-hidden', 'true');
+        actions.appendChild(termSep);
+        const doneBtn = addIconButton('check', 'mark-done', '标记完成');
+        if (doneBtn.dataset) doneBtn.dataset.mfTerminalAction = 'mark-done';
+        doneBtn.setAttribute?.('data-mf-terminal-action', 'mark-done');
+        doneBtn.title = '永久完成（标记为 done，不再安排后续复习）';
       }
       addIconButton('more-horizontal', 'more', '更多操作', {
         onClick: event => this._openReadingPopover(event, file),
@@ -2307,19 +2353,48 @@ class MemoFlowPlugin extends BasePlugin {
     sep.className = 'mf-bar-sep';
     sep.setAttribute?.('aria-hidden', 'true');
     bar.appendChild(sep);
+    const todayIso = typeof this._fsrsTodayIso === 'function'
+      ? this._fsrsTodayIso(new Date())
+      : (typeof this._mfUs1IsoToday === 'function' ? this._mfUs1IsoToday() : this._todayKey?.());
+    const previews = previewReadingGradeActions(fm, todayIso);
+    const annotatePdfGradeBtn = (btn, actionKey, fallbackTitle) => {
+      if (btn.dataset) btn.dataset.mfGradeAction = actionKey;
+      btn.setAttribute?.('data-mf-grade-action', actionKey);
+      const infoPreview = previews?.[actionKey] || null;
+      if (infoPreview) {
+        if (btn.dataset) btn.dataset.mfNextDue = infoPreview.nextDue;
+        btn.setAttribute?.('data-mf-next-due', infoPreview.nextDue);
+        if (infoPreview.shortensInterval) {
+          if (btn.dataset) btn.dataset.mfShortens = 'true';
+          btn.setAttribute?.('data-mf-shortens', 'true');
+        }
+        btn.title = infoPreview.summary;
+      } else {
+        btn.title = fallbackTitle;
+      }
+      return btn;
+    };
+
     addIconButton('skip-forward', 'skip', '跳过');
-    const completeBtn = addIconButton('arrow-right', 'complete', '下一步', { primary: true });
+    const soonLabel = previews?.SOON?.shortensInterval
+      ? `近期再读（间隔将从 ${previews.SOON.previousInterval} 天缩短为 ${previews.SOON.nextInterval} 天）`
+      : '近期再读';
+    const soonBtn = annotatePdfGradeBtn(addIconButton('clock', 'grade-soon', soonLabel), 'SOON', '近期再读');
+    const holdBtn = annotatePdfGradeBtn(addIconButton('pause', 'grade-hold', '保持'), 'HOLD', '保持当前间隔');
+    const completeBtn = annotatePdfGradeBtn(addIconButton('arrow-right', 'complete', '下一步', { primary: true }), 'ADVANCED', '推进并下一步');
     const gradeHold = this._getGradeHold?.(file.path) || null;
     if (gradeHold) {
       if (gradeHold.lockGrade) {
-        completeBtn.disabled = true;
-        completeBtn.classList.add('is-disabled');
-        if (completeBtn.dataset) completeBtn.dataset.mfGradeLocked = 'true';
-        completeBtn.setAttribute?.('data-mf-grade-locked', 'true');
+        for (const btn of [soonBtn, holdBtn, completeBtn]) {
+          btn.disabled = true;
+          btn.classList.add('is-disabled');
+          if (btn.dataset) btn.dataset.mfGradeLocked = 'true';
+          btn.setAttribute?.('data-mf-grade-locked', 'true');
+          btn.title = gradeHold.message || '评阅写入结果不确定，请先核对原事件';
+        }
         completeBtn.setAttribute?.('aria-label', '评阅待核对（已暂时禁用）');
-        completeBtn.title = gradeHold.message || '评阅写入结果不确定，请先核对原事件';
       } else if (gradeHold.status === 'conflict' || gradeHold.status === 'failed') {
-        completeBtn.title = gradeHold.message || '';
+        completeBtn.title = gradeHold.message || completeBtn.title;
       }
       if (gradeHold.status === 'uncertain' || gradeHold.status === 'requires-manual-recovery') {
         const diagLabel = gradeHold.status === 'uncertain' ? '核对原事件与状态' : '打开诊断与恢复';

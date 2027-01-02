@@ -2500,20 +2500,21 @@ class IncrementalReadingPlugin extends Plugin {
 
   _resolveEligibleSessionCandidate(path, options = {}) {
     const { resolveSessionCandidate } = require('./src/integration/session-eligibility.js');
-    const todayStr = todayDateString(this.settings);
+    const settings = this.settings || {};
+    const todayStr = todayDateString(settings);
     const isoToday = typeof this._mfUs1IsoToday === 'function'
       ? this._mfUs1IsoToday()
       : dateCore.formatDate(todayDate(), 'YYYY-MM-DD');
     const runtime = this._sessionRuntime && this._sessionRuntime.date === todayStr ? this._sessionRuntime : null;
     const meta = options.meta || (runtime && runtime.byPath ? runtime.byPath.get(path) : null) || {
-      type: this.settings.session?.types?.[path] || null,
-      readPoint: this.settings.session?.readPoints?.[path] || 0,
+      type: settings.session?.types?.[path] || null,
+      readPoint: settings.session?.readPoints?.[path] || 0,
     };
     const intent = options.intent || (runtime && runtime.intent) || 'daily';
-    const cardScheduler = this.getActiveCardScheduler();
+    const cardScheduler = typeof this.getActiveCardScheduler === 'function' ? this.getActiveCardScheduler() : null;
     const cardsReady = options.cardsReady !== undefined
       ? Boolean(options.cardsReady)
-      : (this.settings.queue.mix_cards !== false && Boolean(cardScheduler && cardScheduler.isReady()));
+      : (settings.queue?.mix_cards !== false && Boolean(cardScheduler && cardScheduler.isReady()));
     return resolveSessionCandidate({
       path,
       meta,
@@ -2523,8 +2524,8 @@ class IncrementalReadingPlugin extends Plugin {
       todayDisplay: todayStr,
       intent,
       cardsReady,
-      mode: this._mfUs1EffectiveMode(),
-      parseDateFn: value => parseDateValue(value, this.settings),
+      mode: typeof this._mfUs1EffectiveMode === 'function' ? this._mfUs1EffectiveMode() : 'unified',
+      parseDateFn: value => parseDateValue(value, settings),
     });
   }
 
@@ -4425,11 +4426,17 @@ class IncrementalReadingPlugin extends Plugin {
     // needs the user-configured display date. `today` may arrive in display
     // format from endSession (real-Obsidian E2E caught this for DD-MM-YYYY).
     const { resolveGradeOutcome } = require('./src/integration/reading-actions-host.js');
+    const { mapReadingAction } = require('./src/scheduling/reading-integration.js');
+    const options = arguments[3] || {};
+    const requested = String(options.action || 'ADVANCED').toUpperCase();
+    const mapKey = requested === 'HOLD' ? 'grade.hold' : (requested === 'SOON' ? 'grade.soon' : 'grade.advanced');
+    const mapped = mapReadingAction({ action: mapKey });
+    const eventType = mapped.type;
     const unifiedToday = this._mfUs1IsoTodayFrom(today);
-    const descriptor = this._mfUs1EventDescriptor('ADVANCED', file, fm, unifiedToday);
+    const descriptor = this._mfUs1EventDescriptor(eventType, file, fm, unifiedToday);
     const rawResult = await this._mfUs1RunLegacy(
       descriptor,
-      () => this._gradeTopicLegacy(file, fm, today)
+      () => this._gradeTopicLegacy(file, fm, today, { action: eventType })
     );
     const latestFm = (file && getFm(this.app, file)) || fm;
     let result = rawResult;
@@ -4457,8 +4464,8 @@ class IncrementalReadingPlugin extends Plugin {
       currentRevision: Number.isInteger(latestFm?.mf_revision) ? latestFm.mf_revision : null,
     });
     // Reading progress is metadata, not scheduling: in Unified mode the
-    // ADVANCED event does not touch read_point, so capture the current native
-    // PDF page here only after a confirmed grade.
+    // ADVANCED/HOLD/SOON event does not touch read_point, so capture the
+    // current native PDF page here only after a confirmed grade.
     if (decision.advance && fm && fm.type === 'source' && (fm.pdf_path || fm.pdf_vault_path)) {
       try {
         const page = typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(file) : null;
@@ -4472,6 +4479,8 @@ class IncrementalReadingPlugin extends Plugin {
   }
 
   async _gradeTopicLegacy(file, fm, today) {
+    const legacyOptions = arguments[3] || {};
+    const requestedAction = String(legacyOptions.action || 'ADVANCED').toUpperCase();
     let newReadPoint = fm.read_point;
     let newReadPointSeconds = fm.read_point_seconds;
     let previousReadPointLine = Number(fm.read_point_line) || 0;
@@ -4563,6 +4572,11 @@ class IncrementalReadingPlugin extends Plugin {
     let interval = isFirstRep
       ? priorityToInterval(priority)
       : Math.max(1, Math.round(Number(fm.interval) * aFactor));
+    if (requestedAction === 'HOLD') {
+      interval = Math.max(1, Number(fm.interval) || interval);
+    } else if (requestedAction === 'SOON') {
+      interval = Math.max(1, Math.min(Number(fm.interval) || interval, 2));
+    }
 
     // Stall guard: no growth if read_point did not advance.
     if (s.stall_guard && !isFirstRep) {

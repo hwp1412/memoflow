@@ -8,7 +8,7 @@ const {
   extractEditableCard,
   applyCardEditInPlace,
 } = require('../cards/card-edit-in-place.js');
-const { resolveGradeOutcome } = require('../integration/reading-actions-host.js');
+const { resolveGradeOutcome, previewReadingGradeActions } = require('../integration/reading-actions-host.js');
 
 const REVIEW_VIEW_TYPE = 'memoflow-review';
 
@@ -314,6 +314,14 @@ class MemoFlowReviewView extends ItemView {
           type = verdict.type || this.plugin.settings?.session?.types?.[candidatePath] || fm?.type;
           break;
         }
+        // In card review mode, let _renderCard display the MF-QA-02 duplicate
+        // mf_id conflict banner and "regenerate mf_id" repair button.
+        if (this.mode === 'cards' && verdict?.reason === 'E_DUPLICATE_TOPIC_ID' && verdict.file) {
+          file = verdict.file;
+          fm = this.app.metadataCache.getFileCache(verdict.file)?.frontmatter || null;
+          type = 'card';
+          break;
+        }
         if (verdict && !verdict.eligible && verdict.message && verdict.reason !== 'E_FILE_MISSING') {
           skippedReasons.push(verdict.message);
         }
@@ -439,14 +447,14 @@ class MemoFlowReviewView extends ItemView {
       if (alertActions.children?.length) alert.appendChild(alertActions);
       panel.appendChild(alert);
     }
-    const actions = el('div', { cls: 'mf-rv-actions' });
-    const gradeBtn = this._actionButton('评阅并下一项', async () => {
+    const previews = previewReadingGradeActions(fm, this._todayIso());
+    const runTopicGrade = async gradeAction => {
       const expectedPath = file.path;
       const startIndex = this.index;
       const expectedRevision = Number.isInteger(fm?.mf_revision) ? fm.mf_revision : null;
       let graded;
       try {
-        graded = await this.plugin._gradeTopic(file, fm, this.plugin._todayKey());
+        graded = await this.plugin._gradeTopic(file, fm, this.plugin._todayKey(), { action: gradeAction });
       } catch (error) {
         if (token !== this.token || this.paths[this.index] !== expectedPath || this.index !== startIndex) return;
         throw error;
@@ -454,7 +462,7 @@ class MemoFlowReviewView extends ItemView {
       if (token !== this.token || this.paths[this.index] !== expectedPath || this.index !== startIndex) return;
       const latestFm = this.app?.metadataCache?.getFileCache?.(file)?.frontmatter || fm;
       const decision = resolveGradeOutcome(graded, {
-        action: 'ADVANCED',
+        action: gradeAction,
         topicId: fm?.mf_id ?? null,
         expectedRevision,
         currentRevision: Number.isInteger(latestFm?.mf_revision) ? latestFm.mf_revision : null,
@@ -478,14 +486,56 @@ class MemoFlowReviewView extends ItemView {
       await this.plugin.consumeSessionItem(file.path, { background: true });
       this.index += 1;
       await this.render();
-    }, { primary: true });
-    if (feedback?.lockGrade) {
-      gradeBtn.disabled = true;
-      gradeBtn.classList.add('is-disabled');
-      gradeBtn.setAttribute('data-mf-grade-locked', 'true');
-    }
-    actions.appendChild(gradeBtn);
-    actions.appendChild(this._actionButton('标记完成', async () => {
+    };
+
+    const makeGradeButton = (label, gradeAction, { primary = false, fallbackPreview = '' } = {}) => {
+      const info = previews?.[gradeAction] || null;
+      const btn = this._actionButton(label, () => runTopicGrade(gradeAction), { primary });
+      btn.setAttribute('data-mf-grade-action', gradeAction);
+      if (info) {
+        btn.setAttribute('data-mf-next-due', info.nextDue);
+        if (info.shortensInterval) btn.setAttribute('data-mf-shortens', 'true');
+        btn.setAttribute('title', info.summary);
+      } else if (fallbackPreview) {
+        btn.setAttribute('title', fallbackPreview);
+      }
+      if (feedback?.lockGrade) {
+        btn.disabled = true;
+        btn.classList.add('is-disabled');
+        btn.setAttribute('data-mf-grade-locked', 'true');
+      }
+      const wrap = el('div', { cls: 'mf-rv-grade-option' }, [
+        btn,
+        info
+          ? el('span', {
+            cls: `mf-rv-grade-preview${info.shortensInterval ? ' is-shortening' : ''}`,
+            text: info.summary,
+          })
+          : (fallbackPreview ? el('span', { cls: 'mf-rv-grade-preview', text: fallbackPreview }) : null),
+      ]);
+      return { btn, wrap };
+    };
+
+    const gradeGroup = el('div', { cls: 'mf-rv-grade-group' });
+    const adv = makeGradeButton('评阅并下一项', 'ADVANCED', { primary: true });
+    const hold = makeGradeButton('保持', 'HOLD', { fallbackPreview: '沿用当前间隔 I' });
+    const soon = makeGradeButton('近期再读', 'SOON', { fallbackPreview: '间隔取 min(I, 2)' });
+    gradeGroup.appendChild(adv.wrap);
+    gradeGroup.appendChild(hold.wrap);
+    gradeGroup.appendChild(soon.wrap);
+
+    const actions = el('div', { cls: 'mf-rv-actions mf-rv-secondary-actions' });
+    actions.appendChild(this._actionButton('跳过', async () => {
+      this.index += 1;
+      await this.render();
+    }));
+    actions.appendChild(this._actionButton('打开原笔记', async () => {
+      this.busy = false;
+      await this.app.workspace.getLeaf(false).openFile(file);
+    }, { subtle: true }));
+
+    const terminalGroup = el('div', { cls: 'mf-rv-terminal-group' });
+    const doneBtn = this._actionButton('标记完成', async () => {
       if (typeof this.plugin._confirmDestructive === 'function') {
         const ok = await this.plugin._confirmDestructive(
           '仅标记完成？',
@@ -502,15 +552,13 @@ class MemoFlowReviewView extends ItemView {
       await this.plugin.consumeSessionItem(file.path, { background: true });
       this.index += 1;
       await this.render();
-    }));
-    actions.appendChild(this._actionButton('跳过', async () => {
-      this.index += 1;
-      await this.render();
-    }));
-    actions.appendChild(this._actionButton('打开原笔记', async () => {
-      this.busy = false;
-      await this.app.workspace.getLeaf(false).openFile(file);
-    }, { subtle: true }));
+    }, { subtle: true });
+    doneBtn.setAttribute('data-mf-terminal-action', 'mark-done');
+    doneBtn.setAttribute('title', '永久完成（标记为 done，不再安排后续复习）');
+    terminalGroup.appendChild(doneBtn);
+
+    panel.appendChild(gradeGroup);
+    actions.appendChild(terminalGroup);
     panel.appendChild(actions);
     shell.appendChild(panel);
   }
