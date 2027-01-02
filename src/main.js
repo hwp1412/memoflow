@@ -246,6 +246,7 @@ class MemoFlowPlugin extends BasePlugin {
     this.app.workspace.onLayoutReady(() => {
       this._autoAdmitInboxReady = true;
       this._identityBridge?.syncFromRows();
+      void this._scanAutoAdmitInboxOnStartup?.();
       this._syncReadingSurface();
       this._scheduleAllCardNoteProjection();
       this._scheduleStatusBarRefresh(0);
@@ -999,9 +1000,61 @@ class MemoFlowPlugin extends BasePlugin {
     return true;
   }
 
+  async _scanAutoAdmitInboxOnStartup() {
+    if (!this._autoAdmitInboxReady) return { scanned: 0, admitted: 0, skipped: 0 };
+    if (this._autoAdmitInboxScanPromise) return this._autoAdmitInboxScanPromise;
+    const inboxDir = quickAdmit.normalizeInboxDirectory(this.settings?.paths?.auto_admit_inbox);
+    if (!inboxDir) return { scanned: 0, admitted: 0, skipped: 0 };
+    const root = this.app?.vault?.getAbstractFileByPath?.(inboxDir);
+    if (!root) return { scanned: 0, admitted: 0, skipped: 0 };
+
+    const candidates = [];
+    const visit = node => {
+      if (!node) return;
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) visit(child);
+        return;
+      }
+      if (node.path && quickAdmit.isAutoAdmitInboxCandidate(node.path, this.settings)) {
+        candidates.push(node.path);
+      }
+    };
+    visit(root);
+    candidates.sort((a, b) => a.localeCompare(b));
+    if (!candidates.length) return { scanned: 0, admitted: 0, skipped: 0 };
+
+    const run = async () => {
+      let admitted = 0;
+      let skipped = 0;
+      for (const candidatePath of candidates) {
+        if (!this._autoAdmitInboxReady) break;
+        try {
+          const ok = await this._runAutoAdmitInboxFile(candidatePath);
+          if (ok) admitted += 1;
+          else skipped += 1;
+        } catch (error) {
+          skipped += 1;
+          console.warn('[MemoFlow] startup auto-admit inbox scan failed', candidatePath, error);
+        }
+        await Promise.resolve();
+      }
+      return { scanned: candidates.length, admitted, skipped };
+    };
+
+    const promise = run().finally(() => {
+      if (this._autoAdmitInboxScanPromise === promise) this._autoAdmitInboxScanPromise = null;
+    });
+    this._autoAdmitInboxScanPromise = promise;
+    return promise;
+  }
+
   async _runAutoAdmitInboxFile(path) {
     if (!path) return false;
     if (!quickAdmit.isAutoAdmitInboxCandidate(path, this.settings)) return false;
+    if (!this._autoAdmitInboxInFlight) this._autoAdmitInboxInFlight = new Set();
+    if (this._autoAdmitInboxInFlight.has(path)) return false;
+    this._cancelAutoAdmitInboxTimer(path);
+
     const file = this._fileByPath(path) || this.app.vault.getAbstractFileByPath?.(path) || null;
     if (!file) return false;
     if (file.extension === 'md') {
@@ -1014,8 +1067,15 @@ class MemoFlowPlugin extends BasePlugin {
     } else {
       return false;
     }
-    await this.quickAdmitFile(file);
-    return true;
+
+    this._autoAdmitInboxInFlight.add(path);
+    try {
+      await this.quickAdmitFile(file);
+      this._invalidateIRCollection?.(false);
+      return true;
+    } finally {
+      this._autoAdmitInboxInFlight.delete(path);
+    }
   }
 
   async generateBasesPresetFiles() {
