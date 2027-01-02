@@ -1,5 +1,20 @@
 # MemoFlow changelog
 
+## 1.2.2 — 2027-01-02
+
+### Changed
+- 阅读调度 `ADVANCED` 提前推进公式升级为 **MF-1.0**（仅主方案 C1，不启用选项 B / Q，不新增持久化字段，不迁移历史笔记）：
+  - `review_count === 0`、缺失 `last_reviewed` 或 `t >= I` 时沿用 `C(H(I × A))`。
+  - `t === 0`（同日再次推进）返回 `C(I)`，不再连乘放大间隔。
+  - `0 < t < I`（提前推进）返回 `C(I + floor(((a - b) × t) / b))`，将 `A` 转为精确十进制分数 `a / b` 后以 BigInt 整除，规避浮点误差。
+  - 新写入的复习事件日志、解释器与导出器统一标记 `algorithmVersion: 'mf-1.0'` / `'MF-1.0'`（保留底层 `scheduler: 'mf-us-1'`、`mf_scheduler_version: 1` 及历史日志 `'mf-us-1'`）。
+
+### Fixed
+- 未来 `last_reviewed`（`t < 0`）按规范抛出 `E_FUTURE_LAST_REVIEWED`（预览安全返回 `null`）。
+- 已有 `review_count > 0` 但缺失 `last_reviewed` 时回退到 v1 完整增长公式一次，并在 `explain.data.diagnostics` 记录 `W_MISSING_LAST_REVIEWED`。
+
+---
+
 ## 1.2.1 — 2027-01-02
 
 ### Added
