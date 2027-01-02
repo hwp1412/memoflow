@@ -136,14 +136,30 @@ function createObsidianProcessAdapter({ vault, resolveFile, dateFormat, verifyAf
       try {
         await vault.process(file, data => {
           // Everything below runs inside the atomic callback on latest bytes.
-          if (sha256Hex(data) !== expectedHash) throw Object.assign(new Error('snapshot mismatch'), { code: 'E_SNAPSHOT_MISMATCH' });
+          if (sha256Hex(data) !== expectedHash) {
+            let currentRevision = null;
+            try {
+              const latest = parseBlock(data, { allowNestedBlocks });
+              const revRaw = readScalar(latest, 'mf_revision');
+              if (/^\d+$/.test(String(revRaw))) currentRevision = Number(revRaw);
+            } catch { /* keep null if unreadable */ }
+            throw Object.assign(new Error('snapshot mismatch'), {
+              code: 'E_SNAPSHOT_MISMATCH',
+              ...(Number.isInteger(currentRevision) ? { currentRevision } : {}),
+            });
+          }
           const parsed = parseBlock(data, { allowNestedBlocks });
           const mfId = readScalar(parsed, 'mf_id');
           if (!isPersistentUuid(mfId)) throw Object.assign(new Error('missing id'), { code: 'E_ID_NOT_PERSISTED' });
           if (String(mfId).toLowerCase() !== topicId.toLowerCase()) throw Object.assign(new Error('wrong id'), { code: 'E_TOPIC_ID_MISMATCH' });
           const revision = readScalar(parsed, 'mf_revision');
           if (!/^\d+$/.test(String(revision))) throw Object.assign(new Error('missing revision'), { code: 'E_REVISION_NOT_PERSISTED' });
-          if (Number(revision) !== expectedRevision) throw Object.assign(new Error('revision mismatch'), { code: 'E_REVISION_MISMATCH' });
+          if (Number(revision) !== expectedRevision) {
+            throw Object.assign(new Error('revision mismatch'), {
+              code: 'E_REVISION_MISMATCH',
+              currentRevision: Number(revision),
+            });
+          }
           if (readScalar(parsed, 'mf_scheduler_version') !== '1') throw Object.assign(new Error('version'), { code: 'E_VERSION_NOT_PERSISTED' });
           const type = readScalar(parsed, 'type');
           if (type !== 'source' && type !== 'extract') throw Object.assign(new Error('type'), { code: 'E_TOPIC_TYPE' });
@@ -163,8 +179,9 @@ function createObsidianProcessAdapter({ vault, resolveFile, dateFormat, verifyAf
         });
       } catch (error) {
         const code = error && error.code ? error.code : 'E_WRITE_UNCERTAIN';
-        if (code === 'E_WRITE_UNCERTAIN') return { ok: false, code: 'E_WRITE_UNCERTAIN' };
-        return { ok: false, code };
+        const revExtra = Number.isInteger(error && error.currentRevision) ? { currentRevision: error.currentRevision } : {};
+        if (code === 'E_WRITE_UNCERTAIN') return { ok: false, code: 'E_WRITE_UNCERTAIN', ...revExtra };
+        return { ok: false, code, ...revExtra };
       }
 
       if (verifyAfter) {

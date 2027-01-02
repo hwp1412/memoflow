@@ -2705,8 +2705,19 @@ class IncrementalReadingPlugin extends Plugin {
       }
       const graded = await this.endSession();
       if (graded) {
-        if (active) this.consumeSessionItem(active.path, { background: true });
-        notifyUser('Element graded. Run Next element when you are ready.');
+        const { resolveGradeOutcome } = require('./src/integration/reading-actions-host.js');
+        const activeFm = active ? getFm(this.app, active) : null;
+        const decision = resolveGradeOutcome(graded, {
+          action: 'ADVANCED',
+          topicId: activeFm?.mf_id ?? null,
+          currentRevision: Number.isInteger(activeFm?.mf_revision) ? activeFm.mf_revision : null,
+        });
+        if (decision.advance) {
+          if (active) this.consumeSessionItem(active.path, { background: true });
+          notifyUser('Element graded. Run Next element when you are ready.');
+        } else if (decision.message) {
+          notifyUser(decision.message, decision.noticeTimeout || 9000);
+        }
       }
       // Let metadata notifications land while collection rendering is still
       // deferred. Views remain stale until a later explicit refresh.
@@ -2814,7 +2825,7 @@ class IncrementalReadingPlugin extends Plugin {
   async _mfUs1RunLegacy(descriptor, legacy) {
     const outcome = await this._mfUs1Run(descriptor, legacy);
     if (outcome && outcome.error) throw outcome.error;
-    return outcome.result;
+    return outcome ? outcome.result : undefined;
   }
 
   // ---- MF-US-1 daily action host entries (POSTPONE / MANUAL_SCHEDULE /
@@ -4223,18 +4234,46 @@ class IncrementalReadingPlugin extends Plugin {
     // Unified events require ISO `today` (MF-US-1 spec); the legacy path still
     // needs the user-configured display date. `today` may arrive in display
     // format from endSession (real-Obsidian E2E caught this for DD-MM-YYYY).
+    const { resolveGradeOutcome } = require('./src/integration/reading-actions-host.js');
     const unifiedToday = this._mfUs1IsoTodayFrom(today);
-    const result = await this._mfUs1RunLegacy(
-      this._mfUs1EventDescriptor('ADVANCED', file, fm, unifiedToday),
+    const descriptor = this._mfUs1EventDescriptor('ADVANCED', file, fm, unifiedToday);
+    const rawResult = await this._mfUs1RunLegacy(
+      descriptor,
       () => this._gradeTopicLegacy(file, fm, today)
     );
+    const latestFm = (file && getFm(this.app, file)) || fm;
+    let result = rawResult;
+    if (rawResult && typeof rawResult === 'object') {
+      result = {
+        ...rawResult,
+        action: rawResult.action || rawResult.type || descriptor.action,
+        requestedEventId: rawResult.requestedEventId ?? descriptor.eventId,
+      };
+      if (result.status === 'conflict') {
+        if (!Number.isInteger(result.expectedRevision) && Number.isInteger(descriptor.expectedRevision)) {
+          result.expectedRevision = descriptor.expectedRevision;
+        }
+        if (!Number.isInteger(result.currentRevision)) {
+          if (Number.isInteger(result.actualRevision)) result.currentRevision = result.actualRevision;
+          else if (Number.isInteger(latestFm?.mf_revision)) result.currentRevision = latestFm.mf_revision;
+        }
+      }
+    }
+    const decision = resolveGradeOutcome(result, {
+      action: descriptor.action,
+      topicId: descriptor.topicId,
+      expectedEventId: descriptor.eventId,
+      expectedRevision: descriptor.expectedRevision,
+      currentRevision: Number.isInteger(latestFm?.mf_revision) ? latestFm.mf_revision : null,
+    });
     // Reading progress is metadata, not scheduling: in Unified mode the
     // ADVANCED event does not touch read_point, so capture the current native
-    // PDF page here after a successful grade.
-    if (result && fm && fm.type === 'source' && (fm.pdf_path || fm.pdf_vault_path)) {
+    // PDF page here only after a confirmed grade.
+    if (decision.advance && fm && fm.type === 'source' && (fm.pdf_path || fm.pdf_vault_path)) {
       try {
         const page = typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(file) : null;
-        if (Number(page) > 0 && Number(page) !== Number(fm.read_point)) {
+        const currentReadPoint = Number(latestFm?.read_point ?? fm.read_point);
+        if (Number(page) > 0 && Number(page) !== currentReadPoint) {
           await this.app.fileManager.processFrontMatter(file, fmw => { fmw.read_point = Number(page); });
         }
       } catch (error) { console.error('[MemoFlow] could not persist PDF read_point', error); }

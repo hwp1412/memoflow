@@ -8,6 +8,7 @@ const {
   extractEditableCard,
   applyCardEditInPlace,
 } = require('../cards/card-edit-in-place.js');
+const { resolveGradeOutcome } = require('../integration/reading-actions-host.js');
 
 const REVIEW_VIEW_TYPE = 'memoflow-review';
 
@@ -48,6 +49,7 @@ class MemoFlowReviewView extends ItemView {
     this._preserveAnswerOnNextRender = false;
     this._boundKeydown = null;
     this._inlineEditorEl = null;
+    this._topicGradeFeedback = new Map();
   }
 
   getViewType() {
@@ -86,6 +88,7 @@ class MemoFlowReviewView extends ItemView {
     this.editing = false;
     this._preferredCardId = null;
     this._preserveAnswerOnNextRender = false;
+    this._topicGradeFeedback.clear();
     this.mode = mode === 'cards' ? 'cards' : 'learn';
     this.paths = Array.isArray(paths) ? paths.slice() : [];
     this.index = 0;
@@ -370,18 +373,85 @@ class MemoFlowReviewView extends ItemView {
       contentEl.textContent = stripFrontmatter(content);
     }
     this._bindInternalLinks(contentEl, file.path);
+    const feedback = this._topicGradeFeedback.get(file.path) || this.plugin._getGradeHold?.(file.path) || null;
+    if (feedback && !feedback.advance) {
+      const alert = el('div', {
+        cls: 'mf-rv-grade-alert',
+        attrs: { 'data-mf-grade-status': feedback.status },
+      }, [
+        feedback.message ? el('p', { cls: 'mf-rv-grade-alert-text', text: feedback.message }) : null,
+      ]);
+      const alertActions = el('div', { cls: 'mf-rv-grade-alert-actions' });
+      if (feedback.status === 'conflict') {
+        alertActions.appendChild(this._actionButton('刷新状态', async () => {
+          this.plugin._mfUs1RefreshRows?.();
+          this.busy = false;
+          await this.render();
+        }, { subtle: true }));
+      } else if (feedback.status === 'uncertain' || feedback.status === 'requires-manual-recovery') {
+        const diagText = feedback.status === 'uncertain' ? '核对原事件 / 诊断' : '诊断与恢复';
+        alertActions.appendChild(this._actionButton(diagText, async () => {
+          if (typeof this.plugin._runGradeDiagnosticsAndRecovery === 'function') {
+            const res = await this.plugin._runGradeDiagnosticsAndRecovery(file);
+            if (res?.recovered) this._topicGradeFeedback.delete(file.path);
+          } else if (typeof this.plugin.openStateDiagnostics === 'function') {
+            await this.plugin.openStateDiagnostics();
+          } else if (typeof this.plugin.mfUs1Diagnostics === 'function') {
+            this.plugin.mfUs1Diagnostics();
+          }
+          this.busy = false;
+          await this.render();
+        }, { subtle: true }));
+      }
+      if (alertActions.children?.length) alert.appendChild(alertActions);
+      panel.appendChild(alert);
+    }
     const actions = el('div', { cls: 'mf-rv-actions' });
-    actions.appendChild(this._actionButton('评阅并下一项', async () => {
-      const graded = await this.plugin._gradeTopic(file, fm, this.plugin._todayKey());
-      if (!graded) {
+    const gradeBtn = this._actionButton('评阅并下一项', async () => {
+      const expectedPath = file.path;
+      const startIndex = this.index;
+      const expectedRevision = Number.isInteger(fm?.mf_revision) ? fm.mf_revision : null;
+      let graded;
+      try {
+        graded = await this.plugin._gradeTopic(file, fm, this.plugin._todayKey());
+      } catch (error) {
+        if (token !== this.token || this.paths[this.index] !== expectedPath || this.index !== startIndex) return;
+        throw error;
+      }
+      if (token !== this.token || this.paths[this.index] !== expectedPath || this.index !== startIndex) return;
+      const latestFm = this.app?.metadataCache?.getFileCache?.(file)?.frontmatter || fm;
+      const decision = resolveGradeOutcome(graded, {
+        action: 'ADVANCED',
+        topicId: fm?.mf_id ?? null,
+        expectedRevision,
+        currentRevision: Number.isInteger(latestFm?.mf_revision) ? latestFm.mf_revision : null,
+      });
+      if (!decision.advance) {
+        if (decision.refreshBeforeRetry) this.plugin._mfUs1RefreshRows?.();
+        if (['failed', 'conflict', 'uncertain', 'requires-manual-recovery'].includes(decision.status)) {
+          this._topicGradeFeedback.set(file.path, decision);
+          this.plugin._recordGradeHold?.(file, decision);
+        } else {
+          this._topicGradeFeedback.delete(file.path);
+        }
+        if (decision.message) new Notice(decision.message, decision.noticeTimeout || 9000);
         this.busy = false;
         await this.render();
         return;
       }
+      this._topicGradeFeedback.delete(file.path);
+      this.plugin._clearGradeHold?.(file.path);
+      if (decision.message) new Notice(decision.message, 5000);
       await this.plugin.consumeSessionItem(file.path, { background: true });
       this.index += 1;
       await this.render();
-    }, { primary: true }));
+    }, { primary: true });
+    if (feedback?.lockGrade) {
+      gradeBtn.disabled = true;
+      gradeBtn.classList.add('is-disabled');
+      gradeBtn.setAttribute('data-mf-grade-locked', 'true');
+    }
+    actions.appendChild(gradeBtn);
     actions.appendChild(this._actionButton('标记完成', async () => {
       if (typeof this.plugin._confirmDestructive === 'function') {
         const ok = await this.plugin._confirmDestructive(

@@ -40,6 +40,7 @@ const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
 const { resolveMobilePdfTarget } = require('./platform/pdf.js');
 const { attachObsidianInterop } = require('./integration/obsidian-interop-wiring.js');
 const { attachSuperMemoWiring } = require('./integration/supermemo-wiring.js');
+const { resolveGradeOutcome } = require('./integration/reading-actions-host.js');
 const { createAnalyticsService } = require('./analytics/dashboard-adapter.js');
 
 const READER_TYPES = new Set(['source', 'extract', 'card']);
@@ -1278,6 +1279,77 @@ class MemoFlowPlugin extends BasePlugin {
     });
   }
 
+  _getGradeHold(path) {
+    if (!path || !this._mfGradeHolds) return null;
+    return this._mfGradeHolds.get(path) || null;
+  }
+
+  _clearGradeHold(path) {
+    if (!path || !this._mfGradeHolds) return;
+    this._mfGradeHolds.delete(path);
+  }
+
+  _recordGradeHold(file, decision) {
+    const path = typeof file === 'string' ? file : file?.path;
+    if (!path || !decision) return;
+    if (!this._mfGradeHolds) this._mfGradeHolds = new Map();
+    if (!decision.advance && ['failed', 'conflict', 'uncertain', 'requires-manual-recovery'].includes(decision.status)) {
+      this._mfGradeHolds.set(path, decision);
+    } else {
+      this._mfGradeHolds.delete(path);
+    }
+  }
+
+  _isStaleReadingAction(actionToken, activePathBefore, file) {
+    const activePathAfter = this.app?.workspace?.getActiveFile?.()?.path ?? null;
+    const activeChanged = activePathBefore !== null
+      ? (activePathAfter !== activePathBefore && activePathAfter !== file.path)
+      : (activePathAfter !== null && activePathAfter !== file.path);
+    return actionToken !== this._mfReadingActionToken || activeChanged;
+  }
+
+  _handleNonAdvancingGradeOutcome(file, decision) {
+    this._recordGradeHold(file, decision);
+    if (decision.refreshBeforeRetry) {
+      this._mfUs1RefreshRows?.();
+      this._markCollectionViewsStale?.();
+      this._flushDeferredCollectionRenders?.();
+    }
+    if (decision.message) {
+      new Notice(decision.message, decision.noticeTimeout || 9000);
+    }
+  }
+
+  async _runGradeDiagnosticsAndRecovery(file) {
+    const fm = file ? this.app?.metadataCache?.getFileCache?.(file)?.frontmatter : null;
+    const topicId = fm?.mf_id ? String(fm.mf_id).toLowerCase() : null;
+    const runtime = this.mfUs1AsyncLifecycle?.runtime || null;
+    if (runtime && typeof runtime.recover === 'function') {
+      try {
+        const recovery = await runtime.recover();
+        this._mfUs1RefreshRows?.();
+        const blocked = Array.isArray(recovery?.blockedTopicIds)
+          ? recovery.blockedTopicIds.map(id => String(id).toLowerCase())
+          : [];
+        if (file?.path && (!topicId || !blocked.includes(topicId))) {
+          this._clearGradeHold(file.path);
+          this._syncReadingSurface?.();
+          new Notice('已核对事件状态，主题已解除锁定。', 5000);
+          return { recovered: true, blocked: false, recovery };
+        }
+      } catch (error) {
+        console.error('[MemoFlow] grade recovery check failed', error);
+      }
+    }
+    if (typeof this.openStateDiagnostics === 'function') {
+      await this.openStateDiagnostics();
+    } else if (typeof this.mfUs1Diagnostics === 'function') {
+      this.mfUs1Diagnostics();
+    }
+    new Notice('请核对该笔记的评阅事件状态后再操作。', 7000);
+    return { recovered: false, blocked: true };
+  }
+
   async _runReadingAction(action, file, data = {}) {
     if (!file) return;
     if (this.app.workspace.getActiveFile()?.extension !== 'pdf') {
@@ -1288,6 +1360,9 @@ class MemoFlowPlugin extends BasePlugin {
       new Notice('当前笔记不是 Incremental Reading 阅读项。');
       return;
     }
+    const actionToken = (this._mfReadingActionToken || 0) + 1;
+    this._mfReadingActionToken = actionToken;
+    const activePathBefore = this.app?.workspace?.getActiveFile?.()?.path ?? null;
     const next = this._nextSessionTarget(file.path);
     try {
       if (
@@ -1300,6 +1375,9 @@ class MemoFlowPlugin extends BasePlugin {
         await this._flushPdfReadPointBeforeTransition(file);
       }
       switch (action) {
+        case 'grade-diagnostics':
+          await this._runGradeDiagnosticsAndRecovery(file);
+          return;
         case 'start-session':
           await this.buildSessionQueue({ openFirst: true });
           return;
@@ -1345,8 +1423,22 @@ class MemoFlowPlugin extends BasePlugin {
             new Notice('卡片复习由内置 FSRS 管理；请点击「复习此卡」或用「下一项」继续。');
             return;
           }
+          const expectedRevision = Number.isInteger(fm.mf_revision) ? fm.mf_revision : null;
           const graded = await this._gradeTopic(file, fm, this._todayKey());
-          if (!graded) return;
+          if (this._isStaleReadingAction(actionToken, activePathBefore, file)) return;
+          const latestFm = this.app?.metadataCache?.getFileCache?.(file)?.frontmatter || fm;
+          const decision = resolveGradeOutcome(graded, {
+            action: 'ADVANCED',
+            topicId: fm.mf_id ?? null,
+            expectedRevision,
+            currentRevision: Number.isInteger(latestFm?.mf_revision) ? latestFm.mf_revision : null,
+          });
+          if (!decision.advance) {
+            this._handleNonAdvancingGradeOutcome(file, decision);
+            return;
+          }
+          this._clearGradeHold(file.path);
+          if (decision.message) new Notice(decision.message, 5000);
           // MF-QA-05: finish the reading in one atomic flow — grade → consume the
           // session path (saveSettings) → refresh queue/session surfaces → then
           // decide what to show based on the updated session length.
@@ -1417,6 +1509,10 @@ class MemoFlowPlugin extends BasePlugin {
           return;
       }
     } catch (error) {
+      if (this._isStaleReadingAction(actionToken, activePathBefore, file)) {
+        console.error('[MemoFlow] stale reading action failed', action, error);
+        return;
+      }
       console.error('[MemoFlow] reading action failed', action, error);
       new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'pdf-region-extract': '框选截图摘录', 'split-pdf-toc': '目录拆章', 'create-card': '制卡', 'quick-cloze': '一键挖空', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
     } finally {
@@ -1653,7 +1749,25 @@ class MemoFlowPlugin extends BasePlugin {
       sep.setAttribute?.('aria-hidden', 'true');
       actions.appendChild(sep);
       addIconButton('skip-forward', 'skip', '跳过');
-      addIconButton('arrow-right', 'grade', '下一步', { primary: true });
+      const gradeBtn = addIconButton('arrow-right', 'grade', '下一步', { primary: true });
+      const gradeHold = this._getGradeHold?.(file.path) || null;
+      if (gradeHold) {
+        if (gradeHold.lockGrade) {
+          gradeBtn.disabled = true;
+          gradeBtn.classList.add('is-disabled');
+          if (gradeBtn.dataset) gradeBtn.dataset.mfGradeLocked = 'true';
+          gradeBtn.setAttribute?.('data-mf-grade-locked', 'true');
+          gradeBtn.setAttribute?.('aria-label', '评阅待核对（已暂时禁用）');
+          gradeBtn.title = gradeHold.message || '评阅写入结果不确定，请先核对原事件';
+        } else if (gradeHold.status === 'conflict' || gradeHold.status === 'failed') {
+          gradeBtn.title = gradeHold.message || '';
+        }
+        if (gradeHold.status === 'uncertain' || gradeHold.status === 'requires-manual-recovery') {
+          const diagLabel = gradeHold.status === 'uncertain' ? '核对原事件与状态' : '打开诊断与恢复';
+          const diagBtn = addIconButton('alert-triangle', 'grade-diagnostics', diagLabel);
+          diagBtn.title = gradeHold.message || diagLabel;
+        }
+      }
       addIconButton('more-horizontal', 'more', '更多操作', {
         onClick: event => this._openReadingPopover(event, file),
       });
@@ -2015,7 +2129,25 @@ class MemoFlowPlugin extends BasePlugin {
     sep.setAttribute?.('aria-hidden', 'true');
     bar.appendChild(sep);
     addIconButton('skip-forward', 'skip', '跳过');
-    addIconButton('arrow-right', 'complete', '下一步', { primary: true });
+    const completeBtn = addIconButton('arrow-right', 'complete', '下一步', { primary: true });
+    const gradeHold = this._getGradeHold?.(file.path) || null;
+    if (gradeHold) {
+      if (gradeHold.lockGrade) {
+        completeBtn.disabled = true;
+        completeBtn.classList.add('is-disabled');
+        if (completeBtn.dataset) completeBtn.dataset.mfGradeLocked = 'true';
+        completeBtn.setAttribute?.('data-mf-grade-locked', 'true');
+        completeBtn.setAttribute?.('aria-label', '评阅待核对（已暂时禁用）');
+        completeBtn.title = gradeHold.message || '评阅写入结果不确定，请先核对原事件';
+      } else if (gradeHold.status === 'conflict' || gradeHold.status === 'failed') {
+        completeBtn.title = gradeHold.message || '';
+      }
+      if (gradeHold.status === 'uncertain' || gradeHold.status === 'requires-manual-recovery') {
+        const diagLabel = gradeHold.status === 'uncertain' ? '核对原事件与状态' : '打开诊断与恢复';
+        const diagBtn = addIconButton('alert-triangle', 'grade-diagnostics', diagLabel);
+        diagBtn.title = gradeHold.message || diagLabel;
+      }
+    }
     addIconButton('more-horizontal', 'more', '更多操作');
     return bar;
   }

@@ -184,6 +184,9 @@ function createAsyncHostRuntime({
       if (result.status === 'uncertain') {
         lockTopic(request.topicId, request.eventId, result.reason || 'E_WRITE_UNCERTAIN', true);
       }
+      if (result.status === 'requires-manual-recovery') {
+        lockTopic(request.topicId, request.eventId, result.reason || 'E_MANUAL_RECOVERY', true);
+      }
       if (result.status === 'applied' || result.status === 'duplicate' || result.status === 'no-op') {
         confirmed.add(request.eventId);
         // A clean outcome clears any stale unresolved lock for this Topic.
