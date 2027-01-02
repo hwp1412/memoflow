@@ -3392,12 +3392,22 @@ class IncrementalReadingPlugin extends Plugin {
     const counts = new Map();
     let topicCount = 0;
     let legacyTopicCount = 0;
+    const legacyTopicPaths = [];
     let unindexedFiles = 0;
+    const unindexedFilePaths = [];
+    let plainNoteCount = 0;
     for (const file of irFiles) {
       const cache = scanComplete ? this.app.metadataCache.getFileCache(file) : null;
-      const fm = cache && cache.frontmatter;
-      if (!fm) {
+      if (!cache) {
         unindexedFiles += 1;
+        if (file.path) unindexedFilePaths.push(file.path);
+        continue;
+      }
+      const fm = cache.frontmatter;
+      if (!fm || typeof fm !== 'object') {
+        // Metadata cache is ready, and the file simply has no YAML frontmatter
+        // (plain Markdown note): do not treat it as unindexed or a legacy topic.
+        plainNoteCount += 1;
         continue;
       }
       if (fm.type !== 'source' && fm.type !== 'extract') continue;
@@ -3405,6 +3415,7 @@ class IncrementalReadingPlugin extends Plugin {
       const id = fm.mf_id;
       if (typeof id !== 'string' || !id) {
         legacyTopicCount += 1;
+        if (file.path) legacyTopicPaths.push(file.path);
         continue;
       }
       const key = id.toLowerCase();
@@ -3422,8 +3433,11 @@ class IncrementalReadingPlugin extends Plugin {
       duplicateIds,
       topicCount,
       legacyTopicCount,
+      legacyTopicPaths,
+      plainNoteCount,
       indexComplete: scanComplete && unindexedFiles === 0,
       unindexedFiles,
+      unindexedFilePaths,
       backupVerified: this.__mfUs1BackupVerified === true,
       userConfirmed: this.__mfUs1ActivationConfirmed === true || this.mfUs1ProductionApproval === true,
       singleWriterReady: true,
@@ -3479,6 +3493,10 @@ class IncrementalReadingPlugin extends Plugin {
       blockedTopicIds: status.evidence.blockedTopicIds,
       topicCount: status.evidence.topicCount,
       legacyTopicCount: status.evidence.legacyTopicCount,
+      legacyTopicPaths: status.evidence.legacyTopicPaths || [],
+      plainNoteCount: status.evidence.plainNoteCount || 0,
+      unindexedFiles: status.evidence.unindexedFiles || 0,
+      unindexedFilePaths: status.evidence.unindexedFilePaths || [],
       migrationNotRequired: Boolean(status.evaluation.migration && status.evaluation.migration.notRequired),
     };
   }
@@ -3530,7 +3548,17 @@ class IncrementalReadingPlugin extends Plugin {
     const evidence = this._mfUs1ActivationEvidence();
     const result = coordinator.authorize(evidence, { storageSupportsCas: true });
     if (!result.ok) {
-      notifyUser(`Unified 不可激活：${result.blockers.join('、')}`, 14000);
+      const details = [];
+      if (Array.isArray(evidence.unindexedFilePaths) && evidence.unindexedFilePaths.length) {
+        const sample = evidence.unindexedFilePaths.slice(0, 3).join('、');
+        details.push(`未索引 ${evidence.unindexedFilePaths.length} 项：${sample}`);
+      }
+      if (Array.isArray(evidence.legacyTopicPaths) && evidence.legacyTopicPaths.length) {
+        const sample = evidence.legacyTopicPaths.slice(0, 3).join('、');
+        details.push(`待迁移 ${evidence.legacyTopicPaths.length} 项：${sample}`);
+      }
+      const suffix = details.length ? `（${details.join('；')}）` : '';
+      notifyUser(`Unified 不可激活：${result.blockers.join('、')}${suffix}`, 14000);
       return result;
     }
     const storage = this.mfUs1HostStorage || this._mfUs1EnsureStorageAndStores();
