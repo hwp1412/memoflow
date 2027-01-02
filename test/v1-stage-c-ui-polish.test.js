@@ -303,10 +303,10 @@ test('Stage C reading bar and PDF bar use minimal icon-only controls, aria label
 
     const actionButtons = barNodes.filter(el => el.classList?.contains?.('mf-rb-btn'));
     assert.deepEqual(actionButtons.map(el => el.dataset.mfAction), [
-      'clipboard-extract', 'quick-cloze', 'create-card', 'mark-done', 'skip', 'grade', 'more',
+      'clipboard-extract', 'quick-cloze', 'create-card', 'skip', 'grade-soon', 'grade-hold', 'grade', 'mark-done', 'more',
     ]);
     assert.deepEqual(actionButtons.map(el => el.dataset.icon), [
-      'scissors', 'brackets', 'square-plus', 'check', 'skip-forward', 'arrow-right', 'more-horizontal',
+      'scissors', 'brackets', 'square-plus', 'skip-forward', 'clock', 'pause', 'arrow-right', 'check', 'more-horizontal',
     ]);
     assert.ok(actionButtons.every(el => el.getAttribute('aria-label')), 'every icon action has a Chinese aria-label');
     assert.ok(actionButtons.every(el => el.getAttribute('data-tooltip-position') === 'bottom'));
@@ -323,8 +323,8 @@ test('Stage C reading bar and PDF bar use minimal icon-only controls, aria label
     const pdfBar = plugin._buildPdfActionBar({}, { path: 'Sources/Book.md', basename: 'Book' }, { type: 'source', priority: 'bad' });
     const pdfNodes = collectNodes(pdfBar);
     const pdfButtons = pdfNodes.filter(el => el.classList?.contains?.('mf-pdf-btn'));
-    assert.deepEqual(pdfButtons.map(el => el.dataset.mfAction), ['pdf-selection-extract', 'pdf-region-extract', 'skip', 'complete', 'more']);
-    assert.deepEqual(pdfButtons.map(el => el.dataset.icon), ['scissors', 'crop', 'skip-forward', 'arrow-right', 'more-horizontal']);
+    assert.deepEqual(pdfButtons.map(el => el.dataset.mfAction), ['pdf-selection-extract', 'pdf-region-extract', 'skip', 'grade-soon', 'grade-hold', 'complete', 'more']);
+    assert.deepEqual(pdfButtons.map(el => el.dataset.icon), ['scissors', 'crop', 'skip-forward', 'clock', 'pause', 'arrow-right', 'more-horizontal']);
     assert.ok(pdfButtons.every(el => el.getAttribute('aria-label')));
     assert.ok(pdfButtons.every(el => el.getAttribute('data-tooltip-position') === 'bottom'));
     assert.equal(pdfButtons.some(el => el.classList.contains('mod-cta')), false, 'primary PDF bar button must not carry mod-cta');

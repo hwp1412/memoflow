@@ -173,6 +173,43 @@ function interleaveByRatio(items, score = () => 0, options = undefined) {
   return out;
 }
 
+function interleavePreservingOrder(topicsInput, cardsInput, options = undefined) {
+  const topics = Array.isArray(topicsInput) ? topicsInput.slice() : [];
+  const cards = Array.isArray(cardsInput) ? cardsInput.slice() : [];
+  const cfg = parseTopicItemRatio(options);
+  if (!topics.length || !cards.length) return topics.concat(cards);
+
+  if (cfg.mode === 'topics-first') {
+    return topics.concat(cards);
+  }
+  if (cfg.mode === 'cards-first') {
+    return cards.concat(topics);
+  }
+
+  const { topicRatio, itemRatio, startWith } = cfg;
+  const out = [];
+  let turn = (startWith === 'topic' || startWith === 'card') ? startWith : 'topic';
+
+  while (topics.length || cards.length) {
+    const primary = turn === 'card' ? cards : topics;
+    const quota = turn === 'card' ? itemRatio : topicRatio;
+    if (primary.length) {
+      const take = Math.min(quota, primary.length);
+      for (let i = 0; i < take; i += 1) {
+        out.push(primary.shift());
+      }
+    } else {
+      const fallback = turn === 'card' ? topics : cards;
+      while (fallback.length) {
+        out.push(fallback.shift());
+      }
+      break;
+    }
+    turn = turn === 'card' ? 'topic' : 'card';
+  }
+  return out;
+}
+
 function describeTopicItemRatio(options) {
   const cfg = parseTopicItemRatio(options);
   if (cfg.mode === 'topics-first') return '先阅读全部 Topic，再复习全部卡片（topics-first）';
@@ -186,5 +223,6 @@ module.exports = {
   parseTopicItemRatio,
   normalizeTopicItemRatio,
   interleaveByRatio,
+  interleavePreservingOrder,
   describeTopicItemRatio,
 };

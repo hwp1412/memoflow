@@ -9,6 +9,7 @@ const { ItemView } = require('obsidian');
 const dateCore = require('../../date-core.js');
 const { createIcon } = require('../ui/icons.js');
 const priorityCore = require('../data/priority.js');
+const { compareTopicsA62 } = require('../integration/session-eligibility.js');
 
 const QUEUE_VIEW_TYPE = 'ir-queue-view';
 const GROUP_TYPE_ORDER = [
@@ -353,8 +354,10 @@ class MemoFlowQueueView extends ItemView {
     }
 
     items.sort((a, b) => {
-      if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
       if (a.isDue !== b.isDue) return a.isDue ? -1 : 1;
+      if (a.isDue && b.isDue) {
+        return compareTopicsA62(a, b, todayIso);
+      }
       return numericPriority(a) - numericPriority(b)
         || String(a.file?.basename || '').localeCompare(String(b.file?.basename || ''), 'zh-CN');
     });

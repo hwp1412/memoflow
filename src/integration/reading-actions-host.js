@@ -15,6 +15,8 @@
 
 const { mapReadingAction } = require('../scheduling/reading-integration.js');
 const { isValidDateString } = require('../scheduling/dates.js');
+const { applyEvent } = require('../scheduling/events.js');
+const { SPEC_CONFIG } = require('../scheduling/constants.js');
 
 // Host-facing names -> accepted reading-action map keys (reading-integration).
 const MAP_ACTION = Object.freeze({
@@ -461,6 +463,93 @@ function resolveGradeOutcome(rawOutcome, context = {}) {
   });
 }
 
+function normalizePreviewNullable(value) {
+  if (value === undefined || value === null || value === '' || value === 'null') return null;
+  return String(value).trim();
+}
+
+// Compute exact next-due previews for ADVANCED, HOLD, and SOON by delegating
+// directly to the core pure event transition (`applyEvent`) — zero duplicated
+// scheduling formulas. Returns `null` when the note lacks valid MF-US-1 fields.
+function previewReadingGradeActions(fm, todayIso, { config = SPEC_CONFIG } = {}) {
+  if (!fm || typeof fm !== 'object') return null;
+  if (!isValidDateString(todayIso)) return null;
+  if (fm.type !== 'source' && fm.type !== 'extract') return null;
+  if (String(fm.status || '').trim() !== 'active') return null;
+  const mfId = typeof fm.mf_id === 'string' ? fm.mf_id.trim() : '';
+  const idealDue = normalizePreviewNullable(fm.mf_ideal_due);
+  const revision = Number(fm.mf_revision);
+  const version = Number(fm.mf_scheduler_version);
+  const intervalDays = Number(fm.mf_interval_days);
+  const aFactor = Number(fm.a_factor);
+  const reviewCount = Number(fm.review_count);
+  const priority = Number(fm.priority);
+  if (!mfId || !idealDue || !isValidDateString(idealDue)) return null;
+  if (!Number.isInteger(revision) || revision < 0) return null;
+  if (version !== 1) return null;
+  if (!Number.isInteger(intervalDays) || intervalDays < 1) return null;
+  if (!Number.isFinite(aFactor) || aFactor <= 0) return null;
+  if (!Number.isInteger(reviewCount) || reviewCount < 0) return null;
+
+  const topic = {
+    mf_id: mfId,
+    mf_parent_id: normalizePreviewNullable(fm.mf_parent_id),
+    mf_root_id: normalizePreviewNullable(fm.mf_root_id),
+    type: fm.type,
+    status: 'active',
+    priority: Number.isInteger(priority) && priority >= 1 && priority <= 100 ? priority : 50,
+    mf_ideal_due: idealDue,
+    mf_not_before: normalizePreviewNullable(fm.mf_not_before),
+    mf_interval_days: intervalDays,
+    a_factor: aFactor,
+    review_count: reviewCount,
+    last_reviewed: normalizePreviewNullable(fm.last_reviewed),
+    mf_revision: revision,
+    mf_scheduler_version: 1,
+    mf_last_event_id: normalizePreviewNullable(fm.mf_last_event_id),
+  };
+
+  const out = {};
+  for (const action of ['ADVANCED', 'HOLD', 'SOON']) {
+    try {
+      const ev = {
+        eventId: '00000000-0000-4000-8000-000000000001',
+        topicId: mfId,
+        type: action,
+        expectedRevision: revision,
+        algorithmVersion: 1,
+        calendarDate: todayIso,
+      };
+      const result = applyEvent(topic, ev, config, todayIso);
+      const nextDue = result.topic.mf_ideal_due;
+      const nextInterval = result.topic.mf_interval_days;
+      const shortensInterval = nextInterval < intervalDays;
+      let summary;
+      if (action === 'ADVANCED') {
+        summary = `推进 · 下次 ${nextDue}（+${nextInterval}天）`;
+      } else if (action === 'HOLD') {
+        summary = `保持 · 沿用 ${nextInterval} 天 · 下次 ${nextDue}`;
+      } else {
+        summary = shortensInterval
+          ? `近期再读 · 下次 ${nextDue}（间隔将从 ${intervalDays} 天缩短为 ${nextInterval} 天）`
+          : `近期再读 · 下次 ${nextDue}（+${nextInterval}天）`;
+      }
+      out[action] = {
+        action,
+        nextDue,
+        previousInterval: intervalDays,
+        nextInterval,
+        shortensInterval,
+        explainText: result.explain?.text || summary,
+        summary,
+      };
+    } catch {
+      return null;
+    }
+  }
+  return out;
+}
+
 module.exports = {
   ACTION_KIND,
   MAX_POSTPONE_DAYS,
@@ -469,4 +558,5 @@ module.exports = {
   describeOutcome,
   shouldRefreshUI,
   resolveGradeOutcome,
+  previewReadingGradeActions,
 };

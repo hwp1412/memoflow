@@ -107,13 +107,13 @@ test('minimal reading bar: icon order, aria labels, tooltip attrs, no mod-cta, a
     const nodes = collectNodes(bar);
     const buttons = nodes.filter(n => n.classList?.contains?.('mf-rb-btn'));
 
-    assert.deepEqual(buttons.map(b => b.dataset.mfAction), ['clipboard-extract', 'quick-cloze', 'create-card', 'skip', 'grade', 'more']);
-    assert.deepEqual(buttons.map(b => b.dataset.icon), ['scissors', 'brackets', 'square-plus', 'skip-forward', 'arrow-right', 'more-horizontal']);
-    assert.deepEqual(buttons.map(b => b.getAttribute('aria-label')), ['摘录', '一键挖空', '制卡', '跳过', '下一步', '更多操作']);
+    assert.deepEqual(buttons.map(b => b.dataset.mfAction), ['clipboard-extract', 'quick-cloze', 'create-card', 'skip', 'grade-soon', 'grade-hold', 'grade', 'more']);
+    assert.deepEqual(buttons.map(b => b.dataset.icon), ['scissors', 'brackets', 'square-plus', 'skip-forward', 'clock', 'pause', 'arrow-right', 'more-horizontal']);
+    assert.deepEqual(buttons.map(b => b.getAttribute('aria-label')), ['摘录', '一键挖空', '制卡', '跳过', '近期再读', '保持', '下一步', '更多操作']);
     assert.ok(buttons.every(b => b.getAttribute('data-tooltip-position') === 'bottom'));
     assert.ok(buttons.every(b => b.textContent === ''));
     assert.ok(buttons.every(b => !b.classList.contains('mod-cta')));
-    assert.deepEqual(iconCalls, ['scissors', 'brackets', 'square-plus', 'skip-forward', 'arrow-right', 'more-horizontal']);
+    assert.deepEqual(iconCalls, ['scissors', 'brackets', 'square-plus', 'skip-forward', 'clock', 'pause', 'arrow-right', 'more-horizontal']);
     assert.ok(buttons.find(b => b.dataset.mfAction === 'grade').classList.contains('is-primary'));
     assert.equal(buttons.filter(b => b.classList.contains('is-primary')).length, 1);
 
@@ -138,9 +138,10 @@ test('minimal reading bar: extract keeps check, card keeps only layers and arrow
     const plugin = makePlugin(IconPlugin);
     const extract = plugin._buildReadingBar({ path: 'Extracts/E.md', basename: 'E' }, { type: 'extract', priority: 40 }, { index: 1, total: 2, standalone: false });
     const extractButtons = collectNodes(extract).filter(n => n.classList?.contains?.('mf-rb-btn'));
-    assert.deepEqual(extractButtons.map(b => b.dataset.mfAction), ['clipboard-extract', 'quick-cloze', 'create-card', 'mark-done', 'skip', 'grade', 'more']);
+    assert.deepEqual(extractButtons.map(b => b.dataset.mfAction), ['clipboard-extract', 'quick-cloze', 'create-card', 'skip', 'grade-soon', 'grade-hold', 'grade', 'mark-done', 'more']);
     assert.equal(extractButtons.find(b => b.dataset.mfAction === 'mark-done').getAttribute('aria-label'), '标记完成');
     assert.equal(extractButtons.find(b => b.dataset.mfAction === 'mark-done').dataset.icon, 'check');
+    assert.equal(extractButtons.find(b => b.dataset.mfAction === 'mark-done').getAttribute('data-mf-terminal-action'), 'mark-done');
 
     const card = plugin._buildReadingBar({ path: 'Cards/C.md', basename: 'C' }, { type: 'card' }, { index: 1, total: 2, standalone: false });
     const cardNodes = collectNodes(card);
@@ -164,9 +165,9 @@ test('minimal PDF bar: page metadata and icon order/aria labels with neutral pri
     const bar = plugin._buildPdfActionBar(view, { path: 'Sources/Book.md' }, { type: 'source', priority: 20, total_pages: 320, read_point: 2 });
     const nodes = collectNodes(bar);
     const buttons = nodes.filter(n => n.classList?.contains?.('mf-pdf-btn'));
-    assert.deepEqual(buttons.map(b => b.dataset.mfAction), ['pdf-selection-extract', 'pdf-region-extract', 'skip', 'complete', 'more']);
-    assert.deepEqual(buttons.map(b => b.dataset.icon), ['scissors', 'crop', 'skip-forward', 'arrow-right', 'more-horizontal']);
-    assert.deepEqual(buttons.map(b => b.getAttribute('aria-label')), ['选区摘录', '框选截图', '跳过', '下一步', '更多操作']);
+    assert.deepEqual(buttons.map(b => b.dataset.mfAction), ['pdf-selection-extract', 'pdf-region-extract', 'skip', 'grade-soon', 'grade-hold', 'complete', 'more']);
+    assert.deepEqual(buttons.map(b => b.dataset.icon), ['scissors', 'crop', 'skip-forward', 'clock', 'pause', 'arrow-right', 'more-horizontal']);
+    assert.deepEqual(buttons.map(b => b.getAttribute('aria-label')), ['选区摘录', '框选截图', '跳过', '近期再读', '保持', '下一步', '更多操作']);
     assert.ok(buttons.every(b => b.getAttribute('data-tooltip-position') === 'bottom'));
     assert.equal(buttons.some(b => b.classList.contains('mod-cta')), false);
     assert.ok(buttons.find(b => b.dataset.mfAction === 'complete').classList.contains('is-primary'));
