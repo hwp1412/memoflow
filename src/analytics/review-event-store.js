@@ -157,7 +157,7 @@ function validateAndNormalizeEvent(input) {
   const noteId = input.noteId == null || input.noteId === '' ? null : normalizeUuidLike(String(input.noteId).trim());
   const algorithmVersion = typeof input.algorithmVersion === 'string' && input.algorithmVersion.trim()
     ? input.algorithmVersion.trim()
-    : (scheduler === 'mf-us-1' ? 'mf-us-1' : 'fsrs-5.1');
+    : (scheduler === 'mf-us-1' ? 'mf-1.0' : 'fsrs-5.1');
   const explain = redactPathsInString(input.explain || '').replace(/\r?\n/g, ' ').trim().slice(0, 320);
   const undoneByEventId = input.undoneByEventId == null || input.undoneByEventId === ''
     ? null

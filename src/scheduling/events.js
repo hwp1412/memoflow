@@ -25,7 +25,7 @@ const {
   validateTopic,
   validatePriority,
 } = require('./schema.js');
-const { assertDateString, addCalendarDays, compareDate, maxDate } = require('./dates.js');
+const { assertDateString, addCalendarDays, calendarDayDifference, compareDate, maxDate } = require('./dates.js');
 const { computeNextIntervalDays, formatNumber } = require('./interval.js');
 
 const EVENT_TYPES = Object.freeze([
@@ -282,12 +282,31 @@ function formatDateChange(before, after) {
 }
 
 function transitionAdvanced(topic, event, cfg, today) {
+  // Run computeNextIntervalDays first so E_FUTURE_LAST_REVIEWED is enforced
+  // uniformly whenever last_reviewed is later than today.
   const nextInterval = computeNextIntervalDays(
-    { mf_interval_days: topic.mf_interval_days, a_factor: topic.a_factor },
+    {
+      mf_interval_days: topic.mf_interval_days,
+      a_factor: topic.a_factor,
+      review_count: topic.review_count,
+      last_reviewed: topic.last_reviewed,
+      today,
+    },
     cfg
   );
+  const hasPriorReview = topic.review_count > 0 && topic.last_reviewed != null;
+  const elapsedDays = hasPriorReview ? calendarDayDifference(today, topic.last_reviewed, 'last_reviewed') : null;
+  const missingLastReviewed = topic.review_count > 0 && topic.last_reviewed == null;
   const nextIdeal = addCalendarDays(today, nextInterval);
-  return {
+  let text;
+  if (elapsedDays === 0) {
+    text = `有效推进（ADVANCED）：同日再次推进（距上次有效评阅 ${elapsedDays} 天），间隔保持 ${nextInterval} 天不变；理想到期 ${nextIdeal}，已清除行政延期。`;
+  } else if (elapsedDays !== null && elapsedDays < topic.mf_interval_days) {
+    text = `有效推进（ADVANCED）：提前推进（距上次有效评阅 ${elapsedDays} 天 < 当前间隔 ${topic.mf_interval_days} 天），间隔 ${topic.mf_interval_days} → ${nextInterval} 天（按 MF-1.0：I + floor((A - 1) × t) 计算，A-Factor ${formatNumber(topic.a_factor)}）；理想到期 ${nextIdeal}，已清除行政延期。`;
+  } else {
+    text = `有效推进（ADVANCED）：间隔 ${topic.mf_interval_days} → ${nextInterval} 天（A-Factor ${formatNumber(topic.a_factor)}，按 half-up 取整）；理想到期 ${nextIdeal}，已清除行政延期。`;
+  }
+  const result = {
     changes: {
       mf_interval_days: nextInterval,
       mf_ideal_due: nextIdeal,
@@ -298,8 +317,22 @@ function transitionAdvanced(topic, event, cfg, today) {
     reviewApplied: true,
     applied: true,
     reason: null,
-    text: `有效推进（ADVANCED）：间隔 ${topic.mf_interval_days} → ${nextInterval} 天（A-Factor ${formatNumber(topic.a_factor)}，按 half-up 取整）；理想到期 ${nextIdeal}，已清除行政延期。`,
+    text,
   };
+  if (missingLastReviewed) {
+    result.meta = {
+      diagnostics: [
+        {
+          code: 'W_MISSING_LAST_REVIEWED',
+          field: 'last_reviewed',
+          reviewCount: topic.review_count,
+          fallback: 'v1',
+          message: '已有有效评阅次数但缺少 last_reviewed，本次回退到完整增长公式一次。',
+        },
+      ],
+    };
+  }
+  return result;
 }
 
 function transitionHold(topic, event, cfg, today) {

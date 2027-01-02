@@ -194,7 +194,7 @@ function sanitizeTopicStateForExport(rawTopic, options = {}) {
     type: fm.type,
     status: String(fm.status || 'active').slice(0, 32),
     scheduler: 'mf-us-1',
-    algorithmVersion: fm.mf_scheduler_version ? `mf-us-1-v${fm.mf_scheduler_version}` : 'legacy',
+    algorithmVersion: fm.mf_scheduler_version ? 'mf-1.0' : 'legacy',
     priority: finiteOrNull(fm.priority),
     intervalDays: finiteOrNull(fm.mf_interval_days ?? fm.interval),
     aFactor: finiteOrNull(fm.a_factor),
