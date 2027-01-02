@@ -65,7 +65,7 @@ function floorRational({ n, d }) {
   return n / d;
 }
 
-// Exact MF-US-1.1-C1 early-review increment: floor(((a - b) * t) / b) where A = a / b.
+// Exact MF-1.0 early-review increment: floor(((a - b) * t) / b) where A = a / b.
 // Avoids floating-point subtraction error such as 2.3 - 1 = 1.2999999999999998.
 function exactEarlyIncrement(aFactor, elapsedDays) {
   const a = toRational(aFactor, 'a_factor');

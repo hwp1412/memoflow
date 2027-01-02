@@ -23,7 +23,7 @@ const RATING_LABELS = Object.freeze({
 const SCHEDULER_LABELS = Object.freeze({
   'builtin-fsrs': '内置 FSRS',
   'spaced-repetition': 'Spaced Repetition 兼容模式',
-  'mf-us-1': 'MF-US-1 统一增量阅读调度',
+  'mf-us-1': 'MF-1.0 统一增量阅读调度',
 });
 
 function round4(n) {
@@ -224,7 +224,7 @@ function explainTopic(topic, { config = undefined, todayIso = null, lastEvent = 
     return {
       entityKind: 'topic',
       scheduler: 'mf-us-1',
-      algorithmVersion: `mf-us-1-v${normalizedTopic.mf_scheduler_version || 1}`,
+      algorithmVersion: 'mf-1.0',
       text: `${base.text}\n${extraLines.join('\n')}`,
       data: {
         ...base.data,

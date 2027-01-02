@@ -1,7 +1,8 @@
 'use strict';
 
-// MF-US-1.1-C1 — early-review ADVANCED interval formula & precision suite.
-// Covers ONLY Option C1 (no Option B, no Option Q, no new frontmatter fields).
+// MF-1.0 (formerly MF-US-1.1-C1) — early-review ADVANCED interval formula,
+// exact decimal precision, PDF edge-case compliance, and algorithm tag suite.
+// Covers ONLY main Option C1 (no Option B, no Option Q, no new frontmatter fields).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -20,6 +21,8 @@ const { floorRational, exactEarlyIncrement } = require('../src/scheduling/decima
 const { previewReadingGradeActions } = require('../src/integration/reading-actions-host.js');
 const { createAnalyticsService } = require('../src/analytics/dashboard-adapter.js');
 const { ReviewEventStore, createMemoryStorageAdapter } = require('../src/analytics/review-event-store.js');
+const { SCHEDULER_LABELS, explainTopic } = require('../src/analytics/explainer.js');
+const { sanitizeTopicStateForExport } = require('../src/analytics/exporter.js');
 
 const UUID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 const PARENT = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
@@ -59,7 +62,7 @@ function expectCode(fn, code) {
   });
 }
 
-test('C1: exactEarlyIncrement and floorRational use exact BigInt arithmetic', () => {
+test('MF-1.0: exactEarlyIncrement and floorRational use exact BigInt arithmetic', () => {
   // 2.3 - 1 = 1.3 exactly (IEEE-754 gives 1.2999999999999998).
   assert.equal(exactEarlyIncrement(2.3, 10), 13n);
   assert.equal(floorRational({ n: 130n, d: 10n }), 13n);
@@ -76,7 +79,7 @@ test('C1: exactEarlyIncrement and floorRational use exact BigInt arithmetic', ()
   expectCode(() => computeNextIntervalDays({ mf_interval_days: 8, a_factor: 1.5, elapsedDays: 1.5 }), 'E_ELAPSED_DAYS_TYPE');
 });
 
-test('C1: I=2, A=1.8 first due followed by 6 same-day ADVANCED yields 4, 4, 4, 4, 4, 4', () => {
+test('MF-1.0: I=2, A=1.8 first due followed by 6 same-day ADVANCED yields 4, 4, 4, 4, 4, 4', () => {
   const today = '2026-11-03';
   let topic = makeTopic({
     mf_interval_days: 2,
@@ -103,7 +106,7 @@ test('C1: I=2, A=1.8 first due followed by 6 same-day ADVANCED yields 4, 4, 4, 4
   assert.deepEqual(intervals, [4, 4, 4, 4, 4, 4]);
 });
 
-test('C1: I=8, A=1.5 across t = 0, 1, 4, 7, 8, 19 yields 8, 8, 10, 11, 12, 12', () => {
+test('MF-1.0: I=8, A=1.5 across t = 0, 1, 4, 7, 8, 19 yields 8, 8, 10, 11, 12, 12', () => {
   const elapsedList = [0, 1, 4, 7, 8, 19];
   const expectedList = [8, 8, 10, 11, 12, 12];
   const baseTopic = makeTopic({
@@ -135,7 +138,7 @@ test('C1: I=8, A=1.5 across t = 0, 1, 4, 7, 8, 19 yields 8, 8, 10, 11, 12, 12', 
   assert.deepEqual(applied, expectedList);
 });
 
-test('C1: exact decimal precision for I=25, A=2.3 (t=10 -> 38, t=25 -> 58)', () => {
+test('MF-1.0: exact decimal precision for I=25, A=2.3 (t=10 -> 38, t=25 -> 58)', () => {
   const baseTopic = makeTopic({
     mf_interval_days: 25,
     a_factor: 2.3,
@@ -149,6 +152,7 @@ test('C1: exact decimal precision for I=25, A=2.3 (t=10 -> 38, t=25 -> 58)', () 
   assert.equal(early.topic.mf_interval_days, 38); // NOT 37 from float 2.3 - 1
   assert.equal(early.topic.mf_ideal_due, addCalendarDays(day10, 38));
   assert.match(early.explain.text, /提前推进/);
+  assert.match(early.explain.text, /MF-1\.0/);
 
   const day25 = addCalendarDays(BASE_DAY, 25);
   const onTime = applyEvent(baseTopic, makeEvent(202, 'ADVANCED', baseTopic.mf_revision, day25), SPEC_CONFIG, day25);
@@ -157,7 +161,7 @@ test('C1: exact decimal precision for I=25, A=2.3 (t=10 -> 38, t=25 -> 58)', () 
   assert.match(onTime.explain.text, /half-up/);
 });
 
-test('C1: anti-splitting property for I=3, A=1.8 (two daily advances <= one 2-day advance)', () => {
+test('MF-1.0: anti-splitting property for I=3, A=1.8 (two daily advances <= one 2-day advance)', () => {
   const start = makeTopic({
     mf_interval_days: 3,
     a_factor: 1.8,
@@ -181,9 +185,100 @@ test('C1: anti-splitting property for I=3, A=1.8 (two daily advances <= one 2-da
   assert.ok(step2.topic.mf_interval_days <= single.topic.mf_interval_days);
 });
 
-test('C1: first review, missing last_reviewed, on-time, overdue, rollback, and clamp match spec', () => {
+test('MF-1.0: PDF Page 4 comparison table & Page 11 bound invariant (early <= v1 full)', () => {
+  const tableCases = [
+    [4, 1.8, 1, 4],
+    [8, 1.5, 4, 10],
+    [30, 1.8, 15, 42],
+    [100, 3.0, 50, 200],
+    [3000, 1.8, 1000, 3650],
+  ];
+  for (const [intervalDays, aFactor, elapsedDays, expected] of tableCases) {
+    assert.equal(
+      computeNextIntervalDays({ mf_interval_days: intervalDays, a_factor: aFactor, elapsedDays }),
+      expected,
+      `I=${intervalDays}, A=${aFactor}, t=${elapsedDays}`
+    );
+  }
+
+  for (const intervalDays of [1, 2, 3, 4, 8, 25, 30, 100, 1000, 3000]) {
+    for (const aFactor of [1.1, 1.5, 1.8, 2.3, 3.0]) {
+      const fullV1 = computeNextIntervalDays({ mf_interval_days: intervalDays, a_factor: aFactor });
+      for (let t = 0; t < intervalDays; t += Math.max(1, Math.floor(intervalDays / 5))) {
+        const c1 = computeNextIntervalDays({ mf_interval_days: intervalDays, a_factor: aFactor, elapsedDays: t });
+        assert.ok(c1 >= intervalDays && c1 <= fullV1, `bound failed at I=${intervalDays}, A=${aFactor}, t=${t}: ${c1} vs ${fullV1}`);
+      }
+    }
+  }
+});
+
+test('MF-1.0: PDF Page 3 HOLD/SOON then same-day ADVANCED does not amplify interval', () => {
+  const topic = makeTopic({
+    mf_interval_days: 8,
+    a_factor: 1.5,
+    review_count: 1,
+    last_reviewed: BASE_DAY,
+    mf_ideal_due: addCalendarDays(BASE_DAY, 8),
+  });
+  const day4 = addCalendarDays(BASE_DAY, 4);
+
+  const afterHold = applyEvent(topic, makeEvent(350, 'HOLD', topic.mf_revision, day4), SPEC_CONFIG, day4).topic;
+  const advAfterHold = applyEvent(afterHold, makeEvent(351, 'ADVANCED', afterHold.mf_revision, day4), SPEC_CONFIG, day4).topic;
+  assert.equal(advAfterHold.mf_interval_days, 8);
+  assert.equal(advAfterHold.mf_ideal_due, addCalendarDays(day4, 8));
+
+  const afterSoon = applyEvent(topic, makeEvent(352, 'SOON', topic.mf_revision, day4), SPEC_CONFIG, day4).topic;
+  const advAfterSoon = applyEvent(afterSoon, makeEvent(353, 'ADVANCED', afterSoon.mf_revision, day4), SPEC_CONFIG, day4).topic;
+  assert.equal(advAfterSoon.mf_interval_days, 2);
+  assert.equal(advAfterSoon.mf_ideal_due, addCalendarDays(day4, 2));
+});
+
+test('MF-1.0: PDF Page 5 three independent date paths from 2026-04-01 (I=8, A=1.5)', () => {
+  const apr1 = '2026-04-01';
+  const base = makeTopic({
+    type: 'source',
+    mf_interval_days: 8,
+    a_factor: 1.5,
+    review_count: 1,
+    last_reviewed: apr1,
+    mf_ideal_due: '2026-04-09',
+  });
+
+  // Path 1: active early advance on Apr 5 (t=4 -> I=10, ideal=Apr 15)
+  const p1 = applyEvent(base, makeEvent(360, 'ADVANCED', base.mf_revision, '2026-04-05'), SPEC_CONFIG, '2026-04-05');
+  assert.equal(p1.topic.mf_interval_days, 10);
+  assert.equal(p1.topic.mf_ideal_due, '2026-04-15');
+
+  // Path 2: MANUAL_SCHEDULE to Apr 3 then ADVANCED on Apr 3 (t=2 -> I=9, ideal=Apr 12)
+  const moved = applyEvent(
+    base,
+    makeEvent(361, 'MANUAL_SCHEDULE', base.mf_revision, apr1, { idealDue: '2026-04-03', reason: '提前读' }),
+    SPEC_CONFIG,
+    apr1
+  ).topic;
+  assert.equal(moved.last_reviewed, apr1);
+  const p2 = applyEvent(moved, makeEvent(362, 'ADVANCED', moved.mf_revision, '2026-04-03'), SPEC_CONFIG, '2026-04-03');
+  assert.equal(p2.topic.mf_interval_days, 9);
+  assert.equal(p2.topic.mf_ideal_due, '2026-04-12');
+
+  // Path 3: POSTPONE to Apr 20 then ADVANCED on Apr 20 (t=19 -> I=12, ideal=May 2)
+  const postponed = applyEvent(
+    base,
+    makeEvent(363, 'POSTPONE', base.mf_revision, apr1, { days: 19 }),
+    SPEC_CONFIG,
+    apr1
+  ).topic;
+  assert.equal(postponed.mf_not_before, '2026-04-20');
+  assert.equal(postponed.last_reviewed, apr1);
+  const p3 = applyEvent(postponed, makeEvent(364, 'ADVANCED', postponed.mf_revision, '2026-04-20'), SPEC_CONFIG, '2026-04-20');
+  assert.equal(p3.topic.mf_interval_days, 12);
+  assert.equal(p3.topic.mf_ideal_due, '2026-05-02');
+  assert.equal(p3.topic.mf_not_before, null);
+});
+
+test('MF-1.0: first review, missing last_reviewed diagnostic, future last_reviewed error, and clamp', () => {
   for (const type of ['source', 'extract']) {
-    // review_count === 0 ignores stale last_reviewed and uses full C(H(I * A)).
+    // review_count === 0 ignores non-future last_reviewed and uses full C(H(I * A)).
     const first = makeTopic({
       type,
       mf_interval_days: 8,
@@ -196,9 +291,9 @@ test('C1: first review, missing last_reviewed, on-time, overdue, rollback, and c
     const firstRes = applyEvent(first, makeEvent(401, 'ADVANCED', first.mf_revision, BASE_DAY), SPEC_CONFIG, BASE_DAY);
     assert.equal(firstRes.topic.mf_interval_days, 12, `${type} first review`);
     assert.equal(firstRes.topic.mf_not_before, null);
+    assert.equal(firstRes.explain.data.diagnostics, undefined);
 
-    // Missing last_reviewed with review_count > 0 uses full C(H(I * A));
-    // mf_not_before / postpone dates are never substituted.
+    // Missing last_reviewed with review_count > 0 falls back to v1 and emits diagnostic.
     const noLast = makeTopic({
       type,
       mf_interval_days: 8,
@@ -211,6 +306,10 @@ test('C1: first review, missing last_reviewed, on-time, overdue, rollback, and c
     const noLastRes = applyEvent(noLast, makeEvent(402, 'ADVANCED', noLast.mf_revision, BASE_DAY), SPEC_CONFIG, BASE_DAY);
     assert.equal(noLastRes.topic.mf_interval_days, 12, `${type} missing last_reviewed`);
     assert.equal(noLastRes.topic.mf_not_before, null);
+    assert.ok(Array.isArray(noLastRes.explain.data.diagnostics));
+    assert.equal(noLastRes.explain.data.diagnostics[0].code, 'W_MISSING_LAST_REVIEWED');
+    assert.equal(noLastRes.explain.data.diagnostics[0].fallback, 'v1');
+    assert.equal(noLastRes.explain.data.diagnostics[0].reviewCount, 2);
 
     // On-time (t = I) and overdue (t > I) match v1 C(H(I * A)).
     for (const elapsed of [8, 30]) {
@@ -229,14 +328,53 @@ test('C1: first review, missing last_reviewed, on-time, overdue, rollback, and c
     }
   }
 
-  // Clock rollback (t < 0) keeps current interval without shrinking or throwing.
-  assert.equal(computeNextIntervalDays({
+  // PDF Page 5: future last_reviewed (t < 0) throws E_FUTURE_LAST_REVIEWED.
+  expectCode(() => computeNextIntervalDays({
     mf_interval_days: 8,
     a_factor: 1.5,
     review_count: 2,
     last_reviewed: '2026-11-10',
     today: '2026-11-05',
-  }), 8);
+  }), 'E_FUTURE_LAST_REVIEWED');
+  expectCode(() => computeNextIntervalDays({
+    mf_interval_days: 8,
+    a_factor: 1.5,
+    review_count: 0,
+    last_reviewed: '2026-11-10',
+    today: '2026-11-05',
+  }), 'E_FUTURE_LAST_REVIEWED');
+  expectCode(() => computeNextIntervalDays({
+    mf_interval_days: 8,
+    a_factor: 1.5,
+    elapsedDays: -1,
+  }), 'E_FUTURE_LAST_REVIEWED');
+  const futureTopic = makeTopic({
+    mf_interval_days: 8,
+    a_factor: 1.5,
+    review_count: 2,
+    last_reviewed: '2026-11-10',
+    mf_ideal_due: '2026-11-18',
+  });
+  expectCode(
+    () => applyEvent(futureTopic, makeEvent(499, 'ADVANCED', futureTopic.mf_revision, '2026-11-05'), SPEC_CONFIG, '2026-11-05'),
+    'E_FUTURE_LAST_REVIEWED'
+  );
+  // Preview degrades safely to null instead of crashing the UI.
+  assert.equal(previewReadingGradeActions({
+    type: 'extract',
+    status: 'active',
+    priority: 50,
+    mf_id: UUID,
+    mf_revision: 0,
+    mf_scheduler_version: 1,
+    mf_ideal_due: '2026-11-18',
+    mf_not_before: null,
+    mf_interval_days: 8,
+    mf_last_event_id: 'null',
+    a_factor: 1.5,
+    review_count: 2,
+    last_reviewed: '2026-11-10',
+  }, '2026-11-05'), null);
 
   // Upper clamp 3650 still applies on early increment.
   assert.equal(computeNextIntervalDays({
@@ -248,7 +386,7 @@ test('C1: first review, missing last_reviewed, on-time, overdue, rollback, and c
   }), 3650);
 });
 
-test('C1: non-ADVANCED actions and initial scheduling B(P) remain unchanged', () => {
+test('MF-1.0: non-ADVANCED actions and initial scheduling B(P) remain unchanged', () => {
   assert.equal(initialIntervalDays({ type: 'source', priority: 50 }), 3);
   assert.equal(initialIntervalDays({ type: 'extract', priority: 50 }), 2);
 
@@ -291,7 +429,7 @@ test('C1: non-ADVANCED actions and initial scheduling B(P) remain unchanged', ()
   assert.equal(setP.topic.review_count, 2);
 });
 
-test('C1: explainNextInterval and previewReadingGradeActions reflect same-day and early formulas', () => {
+test('MF-1.0: explainNextInterval and previewReadingGradeActions reflect same-day and early formulas', () => {
   const sameDayExplain = explainNextInterval({
     mf_interval_days: 8,
     a_factor: 1.5,
@@ -340,7 +478,7 @@ test('C1: explainNextInterval and previewReadingGradeActions reflect same-day an
   assert.equal(earlyPreview.ADVANCED.nextDue, addCalendarDays(earlyDay, 38));
 });
 
-test('C1: new topic review event logs default to mf-us-1.1 while preserving old mf-us-1 events', async () => {
+test('MF-1.0: logs, explainer, and exporter use mf-1.0 while preserving historical mf-us-1 events', async () => {
   const oldEvent = {
     schemaVersion: 1,
     eventId: eventId(901),
@@ -372,7 +510,7 @@ test('C1: new topic review event logs default to mf-us-1.1 while preserving old 
     previousState: { mf_interval_days: 4 },
     nextState: { mf_interval_days: 4 },
   });
-  assert.equal(appended.event.algorithmVersion, 'mf-us-1.1');
+  assert.equal(appended.event.algorithmVersion, 'mf-1.0');
 
   const store = new ReviewEventStore({ adapter });
   const direct = await store.append({
@@ -384,11 +522,35 @@ test('C1: new topic review event logs default to mf-us-1.1 while preserving old 
     rating: 'advanced',
     scheduler: 'mf-us-1',
   });
-  assert.equal(direct.event.algorithmVersion, 'mf-us-1.1');
+  assert.equal(direct.event.algorithmVersion, 'mf-1.0');
 
   const { events } = await store.query({ entityId: UUID });
   const byId = new Map(events.map(e => [e.eventId, e]));
   assert.equal(byId.get(eventId(901)).algorithmVersion, 'mf-us-1');
-  assert.equal(byId.get(eventId(902)).algorithmVersion, 'mf-us-1.1');
-  assert.equal(byId.get(eventId(903)).algorithmVersion, 'mf-us-1.1');
+  assert.equal(byId.get(eventId(902)).algorithmVersion, 'mf-1.0');
+  assert.equal(byId.get(eventId(903)).algorithmVersion, 'mf-1.0');
+
+  // Explainer & exporter report mf-1.0 / MF-1.0 without changing scheduler id 'mf-us-1'.
+  const topicFm = {
+    type: 'extract',
+    status: 'active',
+    priority: 50,
+    mf_id: UUID,
+    mf_ideal_due: '2026-11-10',
+    mf_not_before: null,
+    mf_interval_days: 8,
+    a_factor: 1.5,
+    review_count: 1,
+    last_reviewed: BASE_DAY,
+    mf_scheduler_version: 1,
+    mf_revision: 1,
+  };
+  const exp = explainTopic(topicFm, { todayIso: '2026-11-05' });
+  assert.equal(exp.scheduler, 'mf-us-1');
+  assert.equal(exp.algorithmVersion, 'mf-1.0');
+  assert.equal(SCHEDULER_LABELS['mf-us-1'], 'MF-1.0 统一增量阅读调度');
+
+  const row = sanitizeTopicStateForExport(topicFm);
+  assert.equal(row.scheduler, 'mf-us-1');
+  assert.equal(row.algorithmVersion, 'mf-1.0');
 });

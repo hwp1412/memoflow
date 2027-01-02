@@ -120,7 +120,7 @@ function createAnalyticsService({
     noteId = null,
     rating,
     durationMs = 0,
-    algorithmVersion = 'mf-us-1.1',
+    algorithmVersion = 'mf-1.0',
     previousState = null,
     nextState = null,
     reviewedAt = null,
