@@ -51,6 +51,34 @@ function multiplyRationals(left, right) {
   return { n: left.n * right.n, d: left.d * right.d };
 }
 
+// floor(n/d) in integer arithmetic for non-negative rationals.
+function floorRational({ n, d }) {
+  if (typeof n !== 'bigint' || typeof d !== 'bigint') {
+    fail('E_DECIMAL_TYPE', 'rational parts must be BigInt', { n: String(n), d: String(d) });
+  }
+  if (d <= 0n) {
+    fail('E_DECIMAL_FORMAT', 'rational denominator must be positive', { d: String(d) });
+  }
+  if (n < 0n) {
+    fail('E_NEGATIVE_INPUT', 'floorRational is defined for non-negative values only', { n: String(n) });
+  }
+  return n / d;
+}
+
+// Exact MF-US-1.1-C1 early-review increment: floor(((a - b) * t) / b) where A = a / b.
+// Avoids floating-point subtraction error such as 2.3 - 1 = 1.2999999999999998.
+function exactEarlyIncrement(aFactor, elapsedDays) {
+  const a = toRational(aFactor, 'a_factor');
+  const t = toRational(elapsedDays, 'elapsedDays');
+  if (t.d !== 1n) {
+    fail('E_DECIMAL_FORMAT', 'elapsedDays must be an integer', { field: 'elapsedDays', value: elapsedDays });
+  }
+  if (a.n < a.d) {
+    fail('E_NEGATIVE_INPUT', 'a_factor must be at least 1 for early increment', { field: 'a_factor', value: aFactor });
+  }
+  return floorRational({ n: (a.n - a.d) * t.n, d: a.d });
+}
+
 // floor(n/d + 1/2) in integer arithmetic, i.e. floor((2n + d) / 2d).
 function roundHalfUpRational({ n, d }) {
   if (typeof n !== 'bigint' || typeof d !== 'bigint') {
@@ -96,4 +124,12 @@ function toSafeNumber(value, field = 'value') {
   return Number(value);
 }
 
-module.exports = { toRational, multiplyRationals, roundHalfUpRational, rationalToDecimalString, toSafeNumber };
+module.exports = {
+  toRational,
+  multiplyRationals,
+  floorRational,
+  exactEarlyIncrement,
+  roundHalfUpRational,
+  rationalToDecimalString,
+  toSafeNumber,
+};
