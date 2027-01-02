@@ -1,5 +1,27 @@
 # MemoFlow changelog
 
+## 1.2.1 — 2027-01-02
+
+### Added
+- 阅读条、PDF 操作条与统一复习页在「推进（`ADVANCED`）」旁新增「保持（`HOLD`）」与「近期再读（`SOON`，`min(I, 2)` 并提示间隔会缩短）」，附核心 `applyEvent` 下次到期日预览；「永久完成（`mark-done`）」单独隔开。
+- 左侧 Ribbon 图标支持直接打开总控台面板（Dashboard）并提供右键快捷菜单。
+
+### Changed
+- 取消进入会话前按旧 `next_review` 紧急度公式的二次重排，保留核心队列顺序（SPEC A6.2 五键比较）与比例交错混排。
+- 统一会话恢复、下一项、阅读条跳转与复习页渲染前的稳定 ID 解析与资格校验（`intent=daily | explicit`），跳过延期或失效项并提示原因，不重建全库。
+
+### Fixed
+- FIX-01：阅读条、PDF 与统一复习页统一复用共享评阅结果确认逻辑（`resolveGradeOutcome`），写入失败时不移除当前会话项。
+- FIX-02A / FIX-02B：内置 FSRS-5 持久化回执校验与回读确认，补齐 `eventId` 幂等、按卡串行化与跨月 outbox 重放。
+- FIX-03：Mercy / 过载延期强制快照校验、共享批提交与受保护撤销。
+- FIX-04：PDF 目标缺失时回退到 Markdown 笔记壳。
+- FIX-05：激活阻断项去重，忽略无 Frontmatter 的普通笔记。
+- FIX-06：启动时补扫 `auto_admit_inbox` 离线新增文件。
+- FIX-07：跨页 PDF 选区摘录过滤页眉页脚噪音。
+- 修复 Unified 创建摘录时写入旧版 `status: pending` 的问题，统一持久化为 `status: active`。
+
+---
+
 ## 1.2.0 — 2026-12-27
 
 ### Added

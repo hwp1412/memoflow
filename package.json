@@ -1,6 +1,6 @@
 {
   "name": "memoflow",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A paper-and-ink study console for incremental reading, priorities, and spaced repetition.",
   "main": "dist/memoflow/main.js",
   "repository": {
