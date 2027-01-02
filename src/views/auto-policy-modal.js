@@ -23,6 +23,7 @@ class AutoPolicyPreviewModal extends Modal {
     this.buildPlan = typeof buildPlan === 'function' ? buildPlan : null;
     this.onConfirm = typeof onConfirm === 'function' ? onConfirm : null;
     this.applying = false;
+    this.lastOutcome = null;
   }
 
   onOpen() {
@@ -36,6 +37,7 @@ class AutoPolicyPreviewModal extends Modal {
   _refreshPlan(days) {
     if (!this.buildPlan) return;
     this.windowDays = Number(days) || 7;
+    this.lastOutcome = null;
     try {
       this.plan = this.buildPlan(this.windowDays);
     } catch (error) {
@@ -166,9 +168,42 @@ class AutoPolicyPreviewModal extends Modal {
       }
     }
 
+    const outcome = this.lastOutcome;
+    const outcomeResult = outcome && outcome.result ? outcome.result : outcome;
+    const problemResults = Array.isArray(outcomeResult?.results)
+      ? outcomeResult.results.filter(r => r && ['conflict', 'uncertain', 'failed', 'blocked', 'unknown'].includes(r.status || r.state))
+      : [];
+    const hasOutcomeProblems = Boolean(
+      outcome && (
+        outcome.ok === false
+        || outcome.hasConflicts
+        || outcome.hasUncertain
+        || problemResults.length > 0
+      ),
+    );
+    if (hasOutcomeProblems) {
+      const conflictBox = contentEl.createDiv({ cls: 'mf-auto-policy-conflicts' });
+      conflictBox.createDiv({
+        cls: 'mf-auto-policy-conflicts-title',
+        text: outcomeResult?.message || outcome?.message || '部分条目在预览后已变动，已跳过写入，请重建预览。',
+      });
+      if (problemResults.length > 0) {
+        const conflictList = conflictBox.createDiv({ cls: 'mf-auto-policy-conflict-list' });
+        for (const item of problemResults) {
+          const label = item.basename || item.path || item.topicId || item.stableId || '未命名主题';
+          const status = item.status || item.state || 'conflict';
+          const reason = item.reason ? `（${item.reason}）` : '';
+          conflictList.createDiv({
+            cls: 'mf-auto-policy-conflict-row',
+            text: `已跳过：${label} — ${status}${reason}`,
+          });
+        }
+      }
+    }
+
     const actions = contentEl.createDiv({ cls: 'mf-diag-actions' });
     const cancelBtn = actions.createEl('button', {
-      text: '取消',
+      text: hasOutcomeProblems ? '关闭' : '取消',
       cls: 'mf-auto-policy-cancel',
       attr: { type: 'button' },
     });
@@ -177,7 +212,17 @@ class AutoPolicyPreviewModal extends Modal {
       this.close();
     });
 
-    if (changedItems.length > 0 && plan.canApplyInMode !== false && this.onConfirm) {
+    if (hasOutcomeProblems && this.buildPlan) {
+      const rebuildBtn = actions.createEl('button', {
+        text: '重建预览',
+        cls: 'mod-cta mf-auto-policy-rebuild',
+        attr: { type: 'button' },
+      });
+      rebuildBtn.addEventListener('click', () => {
+        if (this.applying) return;
+        this._refreshPlan(this.windowDays);
+      });
+    } else if (changedItems.length > 0 && plan.canApplyInMode !== false && this.onConfirm) {
       const confirmBtn = actions.createEl('button', {
         text: `确认应用（${changedItems.length} 项）`,
         cls: 'mod-cta mf-auto-policy-confirm',
@@ -195,10 +240,30 @@ class AutoPolicyPreviewModal extends Modal {
     if (confirmBtn) confirmBtn.disabled = true;
     try {
       const res = await this.onConfirm(this.plan);
-      if (res && res.ok === false) {
-        new Notice(res.message || '应用自动过载延期方案失败。', 7000);
+      const result = res && res.result ? res.result : null;
+      const conflictCount = result?.conflictCount ?? result?.counts?.conflict ?? 0;
+      const uncertainCount = result?.uncertainCount ?? result?.counts?.uncertain ?? 0;
+      const failedCount = result?.counts?.failed ?? 0;
+      const blockedCount = result?.counts?.blocked ?? 0;
+      const needsReview = Boolean(
+        res && (
+          res.ok === false
+          || res.hasConflicts
+          || res.hasUncertain
+          || conflictCount > 0
+          || uncertainCount > 0
+          || failedCount > 0
+          || blockedCount > 0
+          || (result && ['partial', 'uncertain', 'failed'].includes(result.status))
+        ),
+      );
+      if (needsReview) {
+        this.lastOutcome = res;
         this.applying = false;
-        if (confirmBtn) confirmBtn.disabled = false;
+        this._render();
+        if (res && res.ok === false) {
+          new Notice(res.message || '应用自动过载延期方案失败。', 7000);
+        }
         return;
       }
       this.close();

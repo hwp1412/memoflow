@@ -128,8 +128,17 @@ async function executeUnifiedEventAsync(request, dependencies = {}) {
   const built = buildTopic(entry, request);
   if (built.error) {
     if (classification.record) ledger.markConflict(request.eventId, built.error, { ...classification.record.audit, requiresManualRecovery: false });
+    const currentRevision = Number.isInteger(entry && entry.frontmatter && entry.frontmatter.mf_revision)
+      ? entry.frontmatter.mf_revision
+      : (Number.isInteger(entry && entry.revision) ? entry.revision : null);
     return {
-      status: 'conflict', duplicate: false, writesPerformed: false, reason: built.error,
+      status: 'conflict',
+      duplicate: false,
+      writesPerformed: false,
+      reason: built.error,
+      action: request.type,
+      expectedRevision: request.expectedRevision,
+      currentRevision,
       record: classification.record ? ledger.get(request.eventId) : null,
     };
   }
@@ -219,7 +228,16 @@ async function executeUnifiedEventAsync(request, dependencies = {}) {
       || code === 'E_REVISION_NOT_PERSISTED' || code === 'E_VERSION_NOT_PERSISTED'
       || code === 'E_SUBTREE_CHANGED') {
       ledger.markConflict(request.eventId, code, record.audit);
-      return { status: 'conflict', duplicate: false, writesPerformed: false, reason: code, record: ledger.get(request.eventId) };
+      return {
+        status: 'conflict',
+        duplicate: false,
+        writesPerformed: false,
+        reason: code,
+        action: request.type,
+        expectedRevision: request.expectedRevision,
+        currentRevision: Number.isInteger(cas && cas.currentRevision) ? cas.currentRevision : null,
+        record: ledger.get(request.eventId),
+      };
     }
     if (code === 'E_WRITE_UNVERIFIED' || code === 'E_WRITE_UNCERTAIN') {
       ledger.markUncertain(request.eventId, code, record.audit);

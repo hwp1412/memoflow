@@ -2705,8 +2705,19 @@ class IncrementalReadingPlugin extends Plugin {
       }
       const graded = await this.endSession();
       if (graded) {
-        if (active) this.consumeSessionItem(active.path, { background: true });
-        notifyUser('Element graded. Run Next element when you are ready.');
+        const { resolveGradeOutcome } = require('./src/integration/reading-actions-host.js');
+        const activeFm = active ? getFm(this.app, active) : null;
+        const decision = resolveGradeOutcome(graded, {
+          action: 'ADVANCED',
+          topicId: activeFm?.mf_id ?? null,
+          currentRevision: Number.isInteger(activeFm?.mf_revision) ? activeFm.mf_revision : null,
+        });
+        if (decision.advance) {
+          if (active) this.consumeSessionItem(active.path, { background: true });
+          notifyUser('Element graded. Run Next element when you are ready.');
+        } else if (decision.message) {
+          notifyUser(decision.message, decision.noticeTimeout || 9000);
+        }
       }
       // Let metadata notifications land while collection rendering is still
       // deferred. Views remain stale until a later explicit refresh.
@@ -2814,7 +2825,7 @@ class IncrementalReadingPlugin extends Plugin {
   async _mfUs1RunLegacy(descriptor, legacy) {
     const outcome = await this._mfUs1Run(descriptor, legacy);
     if (outcome && outcome.error) throw outcome.error;
-    return outcome.result;
+    return outcome ? outcome.result : undefined;
   }
 
   // ---- MF-US-1 daily action host entries (POSTPONE / MANUAL_SCHEDULE /
@@ -3086,7 +3097,7 @@ class IncrementalReadingPlugin extends Plugin {
     return value == null || value === 'null' || value === '' ? null : String(value);
   }
 
-  async mercyUnified({ windowDays = null } = {}) {
+  async mercyUnified({ windowDays = null, preview: suppliedPreview = null, confirmation: suppliedConfirmation = null } = {}) {
     if (this.mfUs1Suspended) { notifyUser('Unified 授权已撤销；Mercy 写入被拒绝。', 12000); return { status: 'blocked', reason: 'E_UNIFIED_NOT_AUTHORIZED' }; }
     this._mfUs1RefreshRows();
     const { buildMercyPreview, confirmMercyPreview, applyMercyHost, describeMercyOutcome } = require('./src/integration/mercy-host.js');
@@ -3095,66 +3106,108 @@ class IncrementalReadingPlugin extends Plugin {
       notifyUser('MF-US-1 Mercy 尚未初始化（缺少受保护写入或批次存储）。', 9000);
       return null;
     }
-    const chosenWindow = windowDays || await pickFromList(this.app, ['3 days', '7 days', '14 days', '30 days'], [3, 7, 14, 30], 'Mercy window');
+    const chosenWindow = windowDays || (suppliedPreview && suppliedPreview.windowDays) || await pickFromList(this.app, ['3 days', '7 days', '14 days', '30 days'], [3, 7, 14, 30], 'Mercy window');
     if (!chosenWindow) return null;
     const today = this._mfUs1IsoTodayFrom(this._todayKey());
-    const rows = this.getIRRows();
-    const projections = rows.map(row => projectTopic(row, { mode: this._mfUs1EffectiveMode() }));
-    const topics = projections
-      .filter(item => item.writable && item.status === 'active' && item.effectiveDue && item.effectiveDue <= today)
-      .map(toQueueTopic);
-    if (!topics.length) { notifyUser('没有可摊平的逾期主题。'); return null; }
 
-    let preview;
-    try {
-      const budgetMinutes = (this.settings.queueConfig && this.settings.queueConfig.dailyBudgetMinutes)
-        || this.settings.queueBudgetMinutes
-        || 30;
-      preview = buildMercyPreview({ topics, today, windowDays: chosenWindow, budgetPerDay: budgetMinutes, config: this.settings.queueConfig || undefined });
-    } catch (error) {
-      notifyUser(`Mercy 预览失败：${error.message || error.code || '未知错误'}`, 9000);
-      return null;
+    let preview = suppliedPreview || null;
+    if (!preview && this._pendingOverloadPreview
+      && Number(this._pendingOverloadPreview.windowDays) === Number(chosenWindow)
+      && this._pendingOverloadPreview.today === today) {
+      preview = this._pendingOverloadPreview;
+      this._pendingOverloadPreview = null;
+    }
+
+    if (!preview) {
+      const rows = this.getIRRows();
+      const projections = rows.map(row => projectTopic(row, { mode: this._mfUs1EffectiveMode() }));
+      const topics = projections
+        .filter(item => item.writable && item.status === 'active' && item.effectiveDue && item.effectiveDue <= today)
+        .map(toQueueTopic);
+      if (!topics.length) { notifyUser('没有可摊平的逾期主题。'); return null; }
+
+      try {
+        const budgetMinutes = (this.settings.queueConfig && this.settings.queueConfig.dailyBudgetMinutes)
+          || this.settings.queueBudgetMinutes
+          || 30;
+        preview = buildMercyPreview({ topics, today, windowDays: chosenWindow, budgetPerDay: budgetMinutes, config: this.settings.queueConfig || undefined });
+      } catch (error) {
+        notifyUser(`Mercy 预览失败：${error.message || error.code || '未知错误'}`, 9000);
+        return null;
+      }
     }
     if (!preview.items || !preview.items.length) { notifyUser('Mercy 预览没有需要调整的主题。'); return null; }
+
+    // Never blindly retry an unfinished/uncertain batch with the same batchId:
+    // run read-only reconciliation first.
+    if (typeof this.mfUs1BatchStore.getBatch === 'function') {
+      const existing = await this.mfUs1BatchStore.getBatch(preview.batchId);
+      if (existing && (existing.status === 'prepared' || existing.status === 'uncertain' || existing.status === 'requires-manual-recovery'
+        || (Array.isArray(existing.results) && existing.results.some(r => r && r.status === 'uncertain')))) {
+        let reconciled = null;
+        if (this.mfUs1HostStorage) {
+          const { reconcileBatches } = require('./src/integration/batch-recovery.js');
+          reconciled = await reconcileBatches({
+            store: this.mfUs1BatchStore,
+            storage: this.mfUs1HostStorage,
+            batches: [existing],
+          });
+        }
+        notifyUser('检测到该 Mercy 批次存在未确认写入结果，已完成只读对账；未直接整批重试，请重新预览后确认。', 14000);
+        return {
+          status: 'uncertain',
+          reason: 'E_BATCH_RECONCILE_REQUIRED',
+          batchId: preview.batchId,
+          reconciled,
+        };
+      }
+    }
+
     const overloadDays = preview.summary && Number.isFinite(preview.summary.overloadedSlotCount) ? preview.summary.overloadedSlotCount : 0;
     const totalMins = preview.summary && Number.isFinite(preview.summary.totalPlannedMinutes) ? preview.summary.totalPlannedMinutes : 0;
     const highest = preview.summary && preview.summary.highestPriorityDelayed;
     const highestText = highest ? `；最高优先级被延期：P${highest.priority}（${highest.from} → ${highest.to}）` : '';
-    const ok = await confirmDialog(this.app, 'Mercy 预览',
+    const ok = suppliedConfirmation ? true : await confirmDialog(this.app, 'Mercy 预览',
       `${preview.items.length} 个逾期主题将在未来 ${chosenWindow} 天内摊平（预计共 ${totalMins} 分钟，超载 ${overloadDays} 天${highestText}；仅修改最早可见日，不改真实间隔）。确认执行？`);
     if (!ok) return null;
-    const confirmation = confirmMercyPreview(preview);
+    const confirmation = suppliedConfirmation || confirmMercyPreview(preview);
 
-    const appliedRevisions = new Map();
+    const appliedEvidence = new Map();
     const outcome = await applyMercyHost({
       preview,
       confirmation,
       today,
       applyItem: async item => {
-        const row = this._mfUs1RowByTopicId(item.topicId);
-        if (!row) return { status: 'conflict', reason: 'E_TOPIC_NOT_FOUND' };
-        const current = this._mfUs1NotBeforeOf(row);
-        if (current !== (item.currentNotBefore ?? null)) return { status: 'conflict', reason: 'E_INPUT_CHANGED' };
         const written = await this.mfUs1AdminWriter.write({
           topicId: item.topicId,
           updates: { mf_not_before: item.notBefore },
           expectedNotBefore: item.currentNotBefore ?? null,
+          expectedRevision: Number.isInteger(item.revisionBefore) ? item.revisionBefore : null,
+          expectedStatus: item.status ?? 'active',
+          expectedIdealDue: item.idealDue !== undefined ? item.idealDue : undefined,
+          expectedPriority: item.priority !== undefined ? item.priority : undefined,
+          expectedEstimatedMinutes: item.estimatedMinutes !== undefined ? item.estimatedMinutes : undefined,
+          forbidMoveEarlier: true,
         });
         if (written.status === 'applied' && Number.isInteger(written.revision)) {
-          appliedRevisions.set(String(item.topicId).toLowerCase(), written.revision);
+          appliedEvidence.set(String(item.topicId).toLowerCase(), {
+            topicId: item.topicId,
+            revision: written.revision,
+            afterHash: written.afterHash || null,
+          });
         }
         return written;
       },
       store: { save: record => this.mfUs1BatchStore.saveBatch({ kind: 'MERCY', ...record }) },
     });
-    if (appliedRevisions.size) {
-      // Persist the revisions this batch actually produced: Undo must CAS on
-      // them so an external scheduler write is a conflict, not a silent undo.
+    if (appliedEvidence.size) {
+      // Persist the revisions (and hashes) this batch actually produced: Undo
+      // must CAS on them so an external write is a conflict, not a silent undo.
       const record = await this.mfUs1BatchStore.getBatch(outcome.batchId);
       if (record) {
         const saved = await this.mfUs1BatchStore.saveBatch({
           ...record,
-          revisions: [...appliedRevisions.entries()].map(([topicId, revision]) => ({ topicId, revision })),
+          revisions: [...appliedEvidence.values()],
         });
         outcome.revisionEvidencePersisted = Boolean(saved && saved.ok);
         if (!saved || !saved.ok) {
@@ -3163,7 +3216,10 @@ class IncrementalReadingPlugin extends Plugin {
       }
     }
     const report = describeMercyOutcome(outcome);
-    notifyUser(report.message, report.nonAtomic ? 14000 : 7000);
+    const conflictHint = outcome.counts && outcome.counts.conflict > 0
+      ? ' 部分主题在预览后已变动并被跳过，请重建预览。'
+      : '';
+    notifyUser(report.message + conflictHint, (report.nonAtomic || conflictHint) ? 14000 : 7000);
     return outcome;
   }
 
@@ -3336,12 +3392,22 @@ class IncrementalReadingPlugin extends Plugin {
     const counts = new Map();
     let topicCount = 0;
     let legacyTopicCount = 0;
+    const legacyTopicPaths = [];
     let unindexedFiles = 0;
+    const unindexedFilePaths = [];
+    let plainNoteCount = 0;
     for (const file of irFiles) {
       const cache = scanComplete ? this.app.metadataCache.getFileCache(file) : null;
-      const fm = cache && cache.frontmatter;
-      if (!fm) {
+      if (!cache) {
         unindexedFiles += 1;
+        if (file.path) unindexedFilePaths.push(file.path);
+        continue;
+      }
+      const fm = cache.frontmatter;
+      if (!fm || typeof fm !== 'object') {
+        // Metadata cache is ready, and the file simply has no YAML frontmatter
+        // (plain Markdown note): do not treat it as unindexed or a legacy topic.
+        plainNoteCount += 1;
         continue;
       }
       if (fm.type !== 'source' && fm.type !== 'extract') continue;
@@ -3349,6 +3415,7 @@ class IncrementalReadingPlugin extends Plugin {
       const id = fm.mf_id;
       if (typeof id !== 'string' || !id) {
         legacyTopicCount += 1;
+        if (file.path) legacyTopicPaths.push(file.path);
         continue;
       }
       const key = id.toLowerCase();
@@ -3366,8 +3433,11 @@ class IncrementalReadingPlugin extends Plugin {
       duplicateIds,
       topicCount,
       legacyTopicCount,
+      legacyTopicPaths,
+      plainNoteCount,
       indexComplete: scanComplete && unindexedFiles === 0,
       unindexedFiles,
+      unindexedFilePaths,
       backupVerified: this.__mfUs1BackupVerified === true,
       userConfirmed: this.__mfUs1ActivationConfirmed === true || this.mfUs1ProductionApproval === true,
       singleWriterReady: true,
@@ -3423,6 +3493,10 @@ class IncrementalReadingPlugin extends Plugin {
       blockedTopicIds: status.evidence.blockedTopicIds,
       topicCount: status.evidence.topicCount,
       legacyTopicCount: status.evidence.legacyTopicCount,
+      legacyTopicPaths: status.evidence.legacyTopicPaths || [],
+      plainNoteCount: status.evidence.plainNoteCount || 0,
+      unindexedFiles: status.evidence.unindexedFiles || 0,
+      unindexedFilePaths: status.evidence.unindexedFilePaths || [],
       migrationNotRequired: Boolean(status.evaluation.migration && status.evaluation.migration.notRequired),
     };
   }
@@ -3474,7 +3548,17 @@ class IncrementalReadingPlugin extends Plugin {
     const evidence = this._mfUs1ActivationEvidence();
     const result = coordinator.authorize(evidence, { storageSupportsCas: true });
     if (!result.ok) {
-      notifyUser(`Unified 不可激活：${result.blockers.join('、')}`, 14000);
+      const details = [];
+      if (Array.isArray(evidence.unindexedFilePaths) && evidence.unindexedFilePaths.length) {
+        const sample = evidence.unindexedFilePaths.slice(0, 3).join('、');
+        details.push(`未索引 ${evidence.unindexedFilePaths.length} 项：${sample}`);
+      }
+      if (Array.isArray(evidence.legacyTopicPaths) && evidence.legacyTopicPaths.length) {
+        const sample = evidence.legacyTopicPaths.slice(0, 3).join('、');
+        details.push(`待迁移 ${evidence.legacyTopicPaths.length} 项：${sample}`);
+      }
+      const suffix = details.length ? `（${details.join('；')}）` : '';
+      notifyUser(`Unified 不可激活：${result.blockers.join('、')}${suffix}`, 14000);
       return result;
     }
     const storage = this.mfUs1HostStorage || this._mfUs1EnsureStorageAndStores();
@@ -3858,18 +3942,28 @@ class IncrementalReadingPlugin extends Plugin {
   async mercyUndoLast() {
     this._mfUs1RefreshRows();
     const { confirmMercyPreview, undoMercyHost, describeMercyOutcome } = require('./src/integration/mercy-host.js');
-    if (!this.mfUs1AdminWriter || !this.mfUs1BatchStore) { notifyUser('MF-US-1 Mercy 尚未初始化。', 9000); return null; }
+    if (!this.mfUs1BatchStore) { notifyUser('MF-US-1 Mercy 尚未初始化。', 9000); return null; }
     const batch = await this.mfUs1BatchStore.latestBatch('MERCY');
     if (!batch || !Array.isArray(batch.results)) { notifyUser('没有可撤销的 Mercy 批次记录。'); return null; }
-    const revisionByTopic = new Map((Array.isArray(batch.revisions) ? batch.revisions : [])
+    const evidenceByTopic = new Map((Array.isArray(batch.revisions) ? batch.revisions : [])
       .filter(entry => entry && entry.topicId && Number.isInteger(entry.revision))
-      .map(entry => [String(entry.topicId).toLowerCase(), entry.revision]));
-    if (!revisionByTopic.size) {
+      .map(entry => [String(entry.topicId).toLowerCase(), entry]));
+    if (!evidenceByTopic.size) {
       notifyUser('该批次缺少写入 Revision 证据，无法安全撤销。', 10000);
       return { status: 'blocked', reason: 'E_UNDO_EVIDENCE_MISSING' };
     }
     const ok = await confirmDialog(this.app, '撤销上次 Mercy', `恢复 ${batch.results.filter(r => r.status === 'applied').length} 个主题的原最早可见日？`);
     if (!ok) return null;
+
+    // Auto-postpone batches share the batch store & protected undo contract
+    // through supermemo-wiring (which preserves mf_revision = revisionBefore).
+    if (batch.sourceKind === 'auto-postpone' && this._superMemoVaultWriter && typeof this._superMemoVaultWriter.undoMercyBatch === 'function') {
+      const outcome = await this._superMemoVaultWriter.undoMercyBatch({ batchId: batch.batchId });
+      notifyUser(outcome.message || '已执行撤销操作。', outcome.nonAtomic ? 14000 : 7000);
+      return outcome;
+    }
+
+    if (!this.mfUs1AdminWriter) { notifyUser('MF-US-1 Mercy 尚未初始化。', 9000); return null; }
     let confirmation;
     try {
       confirmation = confirmMercyPreview({
@@ -3887,17 +3981,18 @@ class IncrementalReadingPlugin extends Plugin {
       batch,
       confirmation,
       undoItem: async item => {
-        const row = this._mfUs1RowByTopicId(item.topicId);
-        if (!row) return { status: 'conflict', reason: 'E_TOPIC_NOT_FOUND' };
-        const current = this._mfUs1NotBeforeOf(row);
-        const expectedRevision = revisionByTopic.get(String(item.topicId).toLowerCase());
-        if (expectedRevision == null) return { status: 'conflict', reason: 'E_UNDO_EVIDENCE_MISSING' };
-        if (current !== item.notBefore) return { status: 'conflict', reason: 'E_TOPIC_CHANGED_SINCE_APPLY' };
+        const ev = evidenceByTopic.get(String(item.topicId).toLowerCase());
+        if (!ev) return { status: 'conflict', reason: 'E_UNDO_EVIDENCE_MISSING' };
         return this.mfUs1AdminWriter.write({
           topicId: item.topicId,
           updates: { mf_not_before: item.currentNotBefore ?? null },
           expectedNotBefore: item.notBefore,
-          expectedRevision,
+          expectedRevision: ev.revision,
+          expectedStatus: item.status ?? 'active',
+          expectedIdealDue: item.idealDue !== undefined ? item.idealDue : undefined,
+          expectedPriority: item.priority !== undefined ? item.priority : undefined,
+          expectedEstimatedMinutes: item.estimatedMinutes !== undefined ? item.estimatedMinutes : undefined,
+          expectedHash: ev.afterHash || null,
         });
       },
     });
@@ -4223,18 +4318,46 @@ class IncrementalReadingPlugin extends Plugin {
     // Unified events require ISO `today` (MF-US-1 spec); the legacy path still
     // needs the user-configured display date. `today` may arrive in display
     // format from endSession (real-Obsidian E2E caught this for DD-MM-YYYY).
+    const { resolveGradeOutcome } = require('./src/integration/reading-actions-host.js');
     const unifiedToday = this._mfUs1IsoTodayFrom(today);
-    const result = await this._mfUs1RunLegacy(
-      this._mfUs1EventDescriptor('ADVANCED', file, fm, unifiedToday),
+    const descriptor = this._mfUs1EventDescriptor('ADVANCED', file, fm, unifiedToday);
+    const rawResult = await this._mfUs1RunLegacy(
+      descriptor,
       () => this._gradeTopicLegacy(file, fm, today)
     );
+    const latestFm = (file && getFm(this.app, file)) || fm;
+    let result = rawResult;
+    if (rawResult && typeof rawResult === 'object') {
+      result = {
+        ...rawResult,
+        action: rawResult.action || rawResult.type || descriptor.action,
+        requestedEventId: rawResult.requestedEventId ?? descriptor.eventId,
+      };
+      if (result.status === 'conflict') {
+        if (!Number.isInteger(result.expectedRevision) && Number.isInteger(descriptor.expectedRevision)) {
+          result.expectedRevision = descriptor.expectedRevision;
+        }
+        if (!Number.isInteger(result.currentRevision)) {
+          if (Number.isInteger(result.actualRevision)) result.currentRevision = result.actualRevision;
+          else if (Number.isInteger(latestFm?.mf_revision)) result.currentRevision = latestFm.mf_revision;
+        }
+      }
+    }
+    const decision = resolveGradeOutcome(result, {
+      action: descriptor.action,
+      topicId: descriptor.topicId,
+      expectedEventId: descriptor.eventId,
+      expectedRevision: descriptor.expectedRevision,
+      currentRevision: Number.isInteger(latestFm?.mf_revision) ? latestFm.mf_revision : null,
+    });
     // Reading progress is metadata, not scheduling: in Unified mode the
     // ADVANCED event does not touch read_point, so capture the current native
-    // PDF page here after a successful grade.
-    if (result && fm && fm.type === 'source' && (fm.pdf_path || fm.pdf_vault_path)) {
+    // PDF page here only after a confirmed grade.
+    if (decision.advance && fm && fm.type === 'source' && (fm.pdf_path || fm.pdf_vault_path)) {
       try {
         const page = typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(file) : null;
-        if (Number(page) > 0 && Number(page) !== Number(fm.read_point)) {
+        const currentReadPoint = Number(latestFm?.read_point ?? fm.read_point);
+        if (Number(page) > 0 && Number(page) !== currentReadPoint) {
           await this.app.fileManager.processFrontMatter(file, fmw => { fmw.read_point = Number(page); });
         }
       } catch (error) { console.error('[MemoFlow] could not persist PDF read_point', error); }

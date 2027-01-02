@@ -1,6 +1,6 @@
 'use strict';
 
-const { Platform, Notice, MarkdownView, TFile, setIcon } = require('obsidian');
+const { Platform, Notice, MarkdownView, TFile, Menu, setIcon } = require('obsidian');
 const BasePlugin = require('../main.js');
 const dateCore = require('../date-core.js');
 const hierarchy = require('./data/hierarchy.js');
@@ -40,6 +40,7 @@ const { COMMAND_NAMES, MENU_LABELS } = require('./i18n/zh.js');
 const { resolveMobilePdfTarget } = require('./platform/pdf.js');
 const { attachObsidianInterop } = require('./integration/obsidian-interop-wiring.js');
 const { attachSuperMemoWiring } = require('./integration/supermemo-wiring.js');
+const { resolveGradeOutcome } = require('./integration/reading-actions-host.js');
 const { createAnalyticsService } = require('./analytics/dashboard-adapter.js');
 
 const READER_TYPES = new Set(['source', 'extract', 'card']);
@@ -82,7 +83,15 @@ class MemoFlowPlugin extends BasePlugin {
     this._superMemoWiring = attachSuperMemoWiring(this);
     this.getAnalyticsService();
     this.getCardSchedulerRegistry();
-    this.addRibbonIcon('play', 'MemoFlow：开始今日学习', () => { void this.startLearning(); });
+    const ribbonEl = this.addRibbonIcon('layout-dashboard', 'MemoFlow：打开学习面板（右键更多操作）', () => {
+      void this.openMemoFlow();
+    });
+    if (ribbonEl && typeof ribbonEl.addEventListener === 'function') {
+      ribbonEl.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        this._openRibbonMenu(event);
+      });
+    }
     if (typeof this.addStatusBarItem === 'function') {
       const statusBarEl = this.addStatusBarItem();
       statusBarEl?.addClass?.('mod-clickable', 'mf-status-bar-pill');
@@ -237,9 +246,11 @@ class MemoFlowPlugin extends BasePlugin {
     this.app.workspace.onLayoutReady(() => {
       this._autoAdmitInboxReady = true;
       this._identityBridge?.syncFromRows();
+      void this._scanAutoAdmitInboxOnStartup?.();
       this._syncReadingSurface();
       this._scheduleAllCardNoteProjection();
       this._scheduleStatusBarRefresh(0);
+      void this.replayPendingCardEvents?.();
       void this._maybeAutoStartOnOpen();
     });
   }
@@ -279,9 +290,26 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
   async flushAnalyticsEvents() {
+    const builtin = this._cardSchedulerRegistry?.get?.('builtin-fsrs');
+    if (builtin && typeof builtin.flushPendingEvents === 'function') {
+      await builtin.flushPendingEvents();
+    }
     const svc = this._analyticsService;
     if (svc?.eventStore && typeof svc.eventStore.flush === 'function') {
       await svc.eventStore.flush();
+    }
+  }
+
+  async replayPendingCardEvents() {
+    try {
+      const builtin = this.getCardSchedulerRegistry().get('builtin-fsrs');
+      if (builtin && typeof builtin.replayPendingEvents === 'function') {
+        return await builtin.replayPendingEvents();
+      }
+      return { replayed: 0, cleared: 0, failed: 0, remaining: 0 };
+    } catch (error) {
+      console.warn('[MemoFlow] replay pending card events failed', error);
+      return { replayed: 0, cleared: 0, failed: 1, remaining: 0 };
     }
   }
 
@@ -392,12 +420,30 @@ class MemoFlowPlugin extends BasePlugin {
   getCardSchedulerRegistry() {
     if (!this._cardSchedulerRegistry) {
       this._cardSchedulerRegistry = createCardSchedulerRegistry({ plugin: this });
-      // Agent 2 <-> Agent 4: persist card review/forget events into sharded JSONL log (never data.json).
-      const analyticsHook = this.getAnalyticsService().createCardReviewHook();
-      this._cardSchedulerRegistry.onReviewEvent(event => {
-        Promise.resolve(analyticsHook(event)).catch(error => {
-          console.warn('[MemoFlow] review event log write failed', error);
+      // Agent 2 <-> Agent 4: persist card review/forget/undo events into sharded JSONL log (never data.json)
+      // through the durable outbox so crashes before/after log write replay without re-scoring.
+      const analytics = this.getAnalyticsService();
+      const analyticsHook = analytics.createCardReviewHook();
+      const builtin = this._cardSchedulerRegistry.get('builtin-fsrs');
+      if (builtin && typeof builtin.setPendingEventSink === 'function') {
+        builtin.setPendingEventSink(async entry => {
+          if (entry?.eventType === 'undo' && entry?.targetEventId) {
+            return analytics.eventStore.appendUndo(entry, entry.targetEventId);
+          }
+          return analytics.eventStore.append(entry);
         });
+      }
+      this._cardSchedulerRegistry.onReviewEvent(event => {
+        const pendingIds = builtin && typeof builtin.getPendingEventIds === 'function'
+          ? builtin.getPendingEventIds()
+          : [];
+        if (event?.eventId && pendingIds.includes(event.eventId)) {
+          // Handled by builtin.flushPendingEvents() triggered right after commit.
+        } else {
+          Promise.resolve(analyticsHook(event)).catch(error => {
+            console.warn('[MemoFlow] review event log write failed', error);
+          });
+        }
         // Agent 2 <-> Agent 3: async one-way projection of 6 card summary properties (non-blocking).
         this._triggerCardNoteProjectionAsync({
           filePath: event?.filePath || null,
@@ -610,6 +656,35 @@ class MemoFlowPlugin extends BasePlugin {
     }
     this._obsidianInterop?.dispose?.();
     if (typeof super.onunload === 'function') await super.onunload();
+  }
+
+  _openRibbonMenu(event) {
+    if (typeof Menu !== 'function') return false;
+    const menu = new Menu();
+    if (typeof menu.addItem !== 'function') return false;
+    menu.addItem(item => item
+      .setTitle('打开 MemoFlow 面板')
+      .setIcon('layout-dashboard')
+      .onClick(() => { void this.openMemoFlow(); }));
+    menu.addItem(item => item
+      .setTitle('开始今日学习')
+      .setIcon('play')
+      .onClick(() => { void this.startLearning(); }));
+    menu.addItem(item => item
+      .setTitle('卡片复习')
+      .setIcon('layers')
+      .onClick(() => { void this.openCardReview(); }));
+    if (typeof menu.addSeparator === 'function') menu.addSeparator();
+    menu.addItem(item => item
+      .setTitle('打开学习队列')
+      .setIcon('list-ordered')
+      .onClick(() => { void this._activateQueueView?.(); }));
+    if (typeof menu.showAtMouseEvent === 'function' && event) {
+      menu.showAtMouseEvent(event);
+    } else if (typeof menu.showAtPosition === 'function') {
+      menu.showAtPosition({ x: event?.clientX ?? 0, y: event?.clientY ?? 0 });
+    }
+    return menu;
   }
 
   async openMemoFlow() {
@@ -925,9 +1000,61 @@ class MemoFlowPlugin extends BasePlugin {
     return true;
   }
 
+  async _scanAutoAdmitInboxOnStartup() {
+    if (!this._autoAdmitInboxReady) return { scanned: 0, admitted: 0, skipped: 0 };
+    if (this._autoAdmitInboxScanPromise) return this._autoAdmitInboxScanPromise;
+    const inboxDir = quickAdmit.normalizeInboxDirectory(this.settings?.paths?.auto_admit_inbox);
+    if (!inboxDir) return { scanned: 0, admitted: 0, skipped: 0 };
+    const root = this.app?.vault?.getAbstractFileByPath?.(inboxDir);
+    if (!root) return { scanned: 0, admitted: 0, skipped: 0 };
+
+    const candidates = [];
+    const visit = node => {
+      if (!node) return;
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) visit(child);
+        return;
+      }
+      if (node.path && quickAdmit.isAutoAdmitInboxCandidate(node.path, this.settings)) {
+        candidates.push(node.path);
+      }
+    };
+    visit(root);
+    candidates.sort((a, b) => a.localeCompare(b));
+    if (!candidates.length) return { scanned: 0, admitted: 0, skipped: 0 };
+
+    const run = async () => {
+      let admitted = 0;
+      let skipped = 0;
+      for (const candidatePath of candidates) {
+        if (!this._autoAdmitInboxReady) break;
+        try {
+          const ok = await this._runAutoAdmitInboxFile(candidatePath);
+          if (ok) admitted += 1;
+          else skipped += 1;
+        } catch (error) {
+          skipped += 1;
+          console.warn('[MemoFlow] startup auto-admit inbox scan failed', candidatePath, error);
+        }
+        await Promise.resolve();
+      }
+      return { scanned: candidates.length, admitted, skipped };
+    };
+
+    const promise = run().finally(() => {
+      if (this._autoAdmitInboxScanPromise === promise) this._autoAdmitInboxScanPromise = null;
+    });
+    this._autoAdmitInboxScanPromise = promise;
+    return promise;
+  }
+
   async _runAutoAdmitInboxFile(path) {
     if (!path) return false;
     if (!quickAdmit.isAutoAdmitInboxCandidate(path, this.settings)) return false;
+    if (!this._autoAdmitInboxInFlight) this._autoAdmitInboxInFlight = new Set();
+    if (this._autoAdmitInboxInFlight.has(path)) return false;
+    this._cancelAutoAdmitInboxTimer(path);
+
     const file = this._fileByPath(path) || this.app.vault.getAbstractFileByPath?.(path) || null;
     if (!file) return false;
     if (file.extension === 'md') {
@@ -940,8 +1067,15 @@ class MemoFlowPlugin extends BasePlugin {
     } else {
       return false;
     }
-    await this.quickAdmitFile(file);
-    return true;
+
+    this._autoAdmitInboxInFlight.add(path);
+    try {
+      await this.quickAdmitFile(file);
+      this._invalidateIRCollection?.(false);
+      return true;
+    } finally {
+      this._autoAdmitInboxInFlight.delete(path);
+    }
   }
 
   async generateBasesPresetFiles() {
@@ -1219,8 +1353,12 @@ class MemoFlowPlugin extends BasePlugin {
       const ctx = this._sourceAdapterContext({ sourceFile: file });
       const adapter = this._getSourceRegistry().resolveForFrontmatter(fm, ctx);
       if (adapter && adapter.kind !== 'md' && typeof adapter.openSource === 'function') {
-        await adapter.openSource(file, fm, ctx);
-        return;
+        const openResult = await adapter.openSource(file, fm, ctx);
+        if (openResult && openResult.ok !== false) {
+          return openResult;
+        }
+        const missingTarget = openResult?.targetPath || fm?.pdf_vault_path || fm?.pdf_path || file.path;
+        new Notice(`未找到目标文件（${missingTarget}），已回退打开 Markdown 笔记壳。`, 8000);
       }
     }
     const result = await super._openLearningFile(file, type, readPointLine);
@@ -1278,6 +1416,77 @@ class MemoFlowPlugin extends BasePlugin {
     });
   }
 
+  _getGradeHold(path) {
+    if (!path || !this._mfGradeHolds) return null;
+    return this._mfGradeHolds.get(path) || null;
+  }
+
+  _clearGradeHold(path) {
+    if (!path || !this._mfGradeHolds) return;
+    this._mfGradeHolds.delete(path);
+  }
+
+  _recordGradeHold(file, decision) {
+    const path = typeof file === 'string' ? file : file?.path;
+    if (!path || !decision) return;
+    if (!this._mfGradeHolds) this._mfGradeHolds = new Map();
+    if (!decision.advance && ['failed', 'conflict', 'uncertain', 'requires-manual-recovery'].includes(decision.status)) {
+      this._mfGradeHolds.set(path, decision);
+    } else {
+      this._mfGradeHolds.delete(path);
+    }
+  }
+
+  _isStaleReadingAction(actionToken, activePathBefore, file) {
+    const activePathAfter = this.app?.workspace?.getActiveFile?.()?.path ?? null;
+    const activeChanged = activePathBefore !== null
+      ? (activePathAfter !== activePathBefore && activePathAfter !== file.path)
+      : (activePathAfter !== null && activePathAfter !== file.path);
+    return actionToken !== this._mfReadingActionToken || activeChanged;
+  }
+
+  _handleNonAdvancingGradeOutcome(file, decision) {
+    this._recordGradeHold(file, decision);
+    if (decision.refreshBeforeRetry) {
+      this._mfUs1RefreshRows?.();
+      this._markCollectionViewsStale?.();
+      this._flushDeferredCollectionRenders?.();
+    }
+    if (decision.message) {
+      new Notice(decision.message, decision.noticeTimeout || 9000);
+    }
+  }
+
+  async _runGradeDiagnosticsAndRecovery(file) {
+    const fm = file ? this.app?.metadataCache?.getFileCache?.(file)?.frontmatter : null;
+    const topicId = fm?.mf_id ? String(fm.mf_id).toLowerCase() : null;
+    const runtime = this.mfUs1AsyncLifecycle?.runtime || null;
+    if (runtime && typeof runtime.recover === 'function') {
+      try {
+        const recovery = await runtime.recover();
+        this._mfUs1RefreshRows?.();
+        const blocked = Array.isArray(recovery?.blockedTopicIds)
+          ? recovery.blockedTopicIds.map(id => String(id).toLowerCase())
+          : [];
+        if (file?.path && (!topicId || !blocked.includes(topicId))) {
+          this._clearGradeHold(file.path);
+          this._syncReadingSurface?.();
+          new Notice('已核对事件状态，主题已解除锁定。', 5000);
+          return { recovered: true, blocked: false, recovery };
+        }
+      } catch (error) {
+        console.error('[MemoFlow] grade recovery check failed', error);
+      }
+    }
+    if (typeof this.openStateDiagnostics === 'function') {
+      await this.openStateDiagnostics();
+    } else if (typeof this.mfUs1Diagnostics === 'function') {
+      this.mfUs1Diagnostics();
+    }
+    new Notice('请核对该笔记的评阅事件状态后再操作。', 7000);
+    return { recovered: false, blocked: true };
+  }
+
   async _runReadingAction(action, file, data = {}) {
     if (!file) return;
     if (this.app.workspace.getActiveFile()?.extension !== 'pdf') {
@@ -1288,6 +1497,9 @@ class MemoFlowPlugin extends BasePlugin {
       new Notice('当前笔记不是 Incremental Reading 阅读项。');
       return;
     }
+    const actionToken = (this._mfReadingActionToken || 0) + 1;
+    this._mfReadingActionToken = actionToken;
+    const activePathBefore = this.app?.workspace?.getActiveFile?.()?.path ?? null;
     const next = this._nextSessionTarget(file.path);
     try {
       if (
@@ -1300,6 +1512,9 @@ class MemoFlowPlugin extends BasePlugin {
         await this._flushPdfReadPointBeforeTransition(file);
       }
       switch (action) {
+        case 'grade-diagnostics':
+          await this._runGradeDiagnosticsAndRecovery(file);
+          return;
         case 'start-session':
           await this.buildSessionQueue({ openFirst: true });
           return;
@@ -1345,8 +1560,22 @@ class MemoFlowPlugin extends BasePlugin {
             new Notice('卡片复习由内置 FSRS 管理；请点击「复习此卡」或用「下一项」继续。');
             return;
           }
+          const expectedRevision = Number.isInteger(fm.mf_revision) ? fm.mf_revision : null;
           const graded = await this._gradeTopic(file, fm, this._todayKey());
-          if (!graded) return;
+          if (this._isStaleReadingAction(actionToken, activePathBefore, file)) return;
+          const latestFm = this.app?.metadataCache?.getFileCache?.(file)?.frontmatter || fm;
+          const decision = resolveGradeOutcome(graded, {
+            action: 'ADVANCED',
+            topicId: fm.mf_id ?? null,
+            expectedRevision,
+            currentRevision: Number.isInteger(latestFm?.mf_revision) ? latestFm.mf_revision : null,
+          });
+          if (!decision.advance) {
+            this._handleNonAdvancingGradeOutcome(file, decision);
+            return;
+          }
+          this._clearGradeHold(file.path);
+          if (decision.message) new Notice(decision.message, 5000);
           // MF-QA-05: finish the reading in one atomic flow — grade → consume the
           // session path (saveSettings) → refresh queue/session surfaces → then
           // decide what to show based on the updated session length.
@@ -1417,6 +1646,10 @@ class MemoFlowPlugin extends BasePlugin {
           return;
       }
     } catch (error) {
+      if (this._isStaleReadingAction(actionToken, activePathBefore, file)) {
+        console.error('[MemoFlow] stale reading action failed', action, error);
+        return;
+      }
       console.error('[MemoFlow] reading action failed', action, error);
       new Notice(`${({ grade: '评阅推进', complete: '评阅推进', skip: '下一项', postpone: '延后', dismiss: '移出队列', 'mark-done': '标记完成', 'clipboard-extract': '剪贴摘录', 'pdf-selection-extract': '选区摘录', 'pdf-region-extract': '框选截图摘录', 'split-pdf-toc': '目录拆章', 'create-card': '制卡', 'quick-cloze': '一键挖空', priority: '设置优先级', 'open-pdf': '打开 PDF' })[action] || '操作'}失败：${error.message || '未知错误'}。可重试；仍失败时打开原笔记或重载 Obsidian。`, 8000);
     } finally {
@@ -1653,7 +1886,25 @@ class MemoFlowPlugin extends BasePlugin {
       sep.setAttribute?.('aria-hidden', 'true');
       actions.appendChild(sep);
       addIconButton('skip-forward', 'skip', '跳过');
-      addIconButton('arrow-right', 'grade', '下一步', { primary: true });
+      const gradeBtn = addIconButton('arrow-right', 'grade', '下一步', { primary: true });
+      const gradeHold = this._getGradeHold?.(file.path) || null;
+      if (gradeHold) {
+        if (gradeHold.lockGrade) {
+          gradeBtn.disabled = true;
+          gradeBtn.classList.add('is-disabled');
+          if (gradeBtn.dataset) gradeBtn.dataset.mfGradeLocked = 'true';
+          gradeBtn.setAttribute?.('data-mf-grade-locked', 'true');
+          gradeBtn.setAttribute?.('aria-label', '评阅待核对（已暂时禁用）');
+          gradeBtn.title = gradeHold.message || '评阅写入结果不确定，请先核对原事件';
+        } else if (gradeHold.status === 'conflict' || gradeHold.status === 'failed') {
+          gradeBtn.title = gradeHold.message || '';
+        }
+        if (gradeHold.status === 'uncertain' || gradeHold.status === 'requires-manual-recovery') {
+          const diagLabel = gradeHold.status === 'uncertain' ? '核对原事件与状态' : '打开诊断与恢复';
+          const diagBtn = addIconButton('alert-triangle', 'grade-diagnostics', diagLabel);
+          diagBtn.title = gradeHold.message || diagLabel;
+        }
+      }
       addIconButton('more-horizontal', 'more', '更多操作', {
         onClick: event => this._openReadingPopover(event, file),
       });
@@ -1873,12 +2124,26 @@ class MemoFlowPlugin extends BasePlugin {
     if (anchorEl?.closest?.('.mf-pdf-bar') || anchorEl?.closest?.('.pdf-toolbar')) return null;
     if (contentEl && anchor && typeof contentEl.contains === 'function' && !contentEl.contains(anchor)) return null;
 
-    const pageEl = anchorEl?.closest?.('.page[data-page-number]') || null;
+    const startNode = range?.startContainer || anchor;
+    const startEl = startNode?.nodeType === 3 ? (startNode.parentElement || startNode.parentNode) : startNode;
+    const pageEl = startEl?.closest?.('.page[data-page-number]')
+      || anchorEl?.closest?.('.page[data-page-number]')
+      || null;
     const pageFromEl = Number(pageEl?.dataset?.pageNumber || pageEl?.getAttribute?.('data-page-number'));
+    const extracted = pdfTextCleanup.extractCrossPagePdfSelectionText({
+      range,
+      contentEl,
+      win: targetWin,
+      fallbackText: text,
+    });
     const page = (Number.isInteger(pageFromEl) && pageFromEl > 0)
       ? pageFromEl
-      : (pdfPage.currentPageNumber(view) || null);
-    return { text, page };
+      : (extracted.page || pdfPage.currentPageNumber(view) || null);
+    return {
+      text: extracted.text || text,
+      page,
+      crossPage: Boolean(extracted.crossPage),
+    };
   }
 
   _cachePdfSelectionFromView(view, pdfFile = view?.file) {
@@ -1890,6 +2155,7 @@ class MemoFlowPlugin extends BasePlugin {
       pdfPath: pdfFile?.path || view?.file?.path || null,
       page: live.page || pdfPage.currentPageNumber(view) || null,
       text: live.text,
+      crossPage: Boolean(live.crossPage),
       capturedAt: Date.now(),
     };
     this._lastPdfSelection = cached;
@@ -2015,7 +2281,25 @@ class MemoFlowPlugin extends BasePlugin {
     sep.setAttribute?.('aria-hidden', 'true');
     bar.appendChild(sep);
     addIconButton('skip-forward', 'skip', '跳过');
-    addIconButton('arrow-right', 'complete', '下一步', { primary: true });
+    const completeBtn = addIconButton('arrow-right', 'complete', '下一步', { primary: true });
+    const gradeHold = this._getGradeHold?.(file.path) || null;
+    if (gradeHold) {
+      if (gradeHold.lockGrade) {
+        completeBtn.disabled = true;
+        completeBtn.classList.add('is-disabled');
+        if (completeBtn.dataset) completeBtn.dataset.mfGradeLocked = 'true';
+        completeBtn.setAttribute?.('data-mf-grade-locked', 'true');
+        completeBtn.setAttribute?.('aria-label', '评阅待核对（已暂时禁用）');
+        completeBtn.title = gradeHold.message || '评阅写入结果不确定，请先核对原事件';
+      } else if (gradeHold.status === 'conflict' || gradeHold.status === 'failed') {
+        completeBtn.title = gradeHold.message || '';
+      }
+      if (gradeHold.status === 'uncertain' || gradeHold.status === 'requires-manual-recovery') {
+        const diagLabel = gradeHold.status === 'uncertain' ? '核对原事件与状态' : '打开诊断与恢复';
+        const diagBtn = addIconButton('alert-triangle', 'grade-diagnostics', diagLabel);
+        diagBtn.title = gradeHold.message || diagLabel;
+      }
+    }
     addIconButton('more-horizontal', 'more', '更多操作');
     return bar;
   }
@@ -2066,7 +2350,7 @@ class MemoFlowPlugin extends BasePlugin {
         || (typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(resolvedSource) : null)
         || null;
       const cleanedText = pdfTextCleanup.appendPdfPageBacklink(
-        pdfTextCleanup.cleanPdfSelectionText(effective.text),
+        pdfTextCleanup.cleanPdfSelectionText(effective.text, { crossPage: Boolean(effective.crossPage) }),
         { pdfPath, page }
       );
       const created = await this.createTimestampExtract({
@@ -3061,12 +3345,13 @@ class MemoFlowPlugin extends BasePlugin {
     return scheduler.isNoteDue(file, this._fsrsTodayIso(todayInput));
   }
 
-  async gradeFsrsSubCard(file, cardId, rating, todayInput = new Date()) {
+  async gradeFsrsSubCard(file, cardId, rating, todayInput = new Date(), options = {}) {
     if (!file || !cardId) return null;
     const scheduler = this.getCardSchedulerRegistry().get('builtin-fsrs');
     const result = await scheduler.review(cardId, rating, {
+      ...options,
       file,
-      dateIso: this._fsrsTodayIso(todayInput),
+      dateIso: options.reviewDay || options.dateIso || this._fsrsTodayIso(todayInput),
     });
     this._scheduleStatusBarRefresh?.(0);
     return result;
@@ -3090,12 +3375,85 @@ class MemoFlowPlugin extends BasePlugin {
         : await analytics.eventStore.getLatestEvent(targetCardId, { onlyUndoable: true });
 
       if (storedEvent) {
-        const undoRes = await analytics.undoReviewById(storedEvent.eventId, options);
-        if (!undoRes?.ok) return undoRes;
-
-        if (typeof scheduler?.markEventUndone === 'function') {
-          scheduler.markEventUndone(storedEvent.eventId, undoRes.undoEvent?.eventId || null);
+        if (storedEvent.eventType === 'undo' || storedEvent.rating === 'undo') {
+          return {
+            ok: false,
+            code: 'E_CANNOT_UNDO_UNDO_EVENT',
+            message: '不能对撤销补偿记录再次执行撤销。',
+            targetEventId: storedEvent.eventId,
+          };
         }
+        if (storedEvent.undoneByEventId != null) {
+          return {
+            ok: false,
+            code: 'E_ALREADY_UNDONE',
+            message: `复习事件 ${storedEvent.eventId} 已被事件 ${storedEvent.undoneByEventId} 撤销。`,
+            targetEventId: storedEvent.eventId,
+            undoneByEventId: storedEvent.undoneByEventId,
+          };
+        }
+        if (storedEvent.entityKind !== 'card') {
+          return {
+            ok: false,
+            code: 'E_UNSUPPORTED_ENTITY_KIND',
+            message: '卡片评分撤销服务仅支持 card 实体。',
+            targetEventId: storedEvent.eventId,
+          };
+        }
+        const { events: activeEvents } = await analytics.eventStore.query({
+          entityId: storedEvent.entityId,
+          includeUndone: false,
+          includeUndoEvents: false,
+        });
+        const latestActive = activeEvents.length ? activeEvents[activeEvents.length - 1] : null;
+        if (latestActive && latestActive.eventId !== storedEvent.eventId) {
+          return {
+            ok: false,
+            code: 'E_SUBSEQUENT_REVIEW_EXISTS',
+            message: '该卡片在此事件之后已有更新的有效复习记录，已拒绝撤销以避免覆盖后续复习。',
+            targetEventId: storedEvent.eventId,
+            blockingEventId: latestActive.eventId,
+          };
+        }
+
+        // Persist the restored card state with receipt & read-back check FIRST.
+        // Never write a compensating undo log if state restoration was not confirmed.
+        const schedUndo = await scheduler.undoReview(storedEvent.eventId, {
+          ...options,
+          event: storedEvent,
+          skipPendingUndo: true,
+        });
+        if (!schedUndo?.ok) return schedUndo;
+
+        const timestamp = options.nowIso || new Date().toISOString();
+        const reviewDay = timestamp.slice(0, 10);
+        const compensationEvent = {
+          schemaVersion: 1,
+          eventId: schedUndo.undoEventId,
+          eventType: 'undo',
+          targetEventId: storedEvent.eventId,
+          entityKind: 'card',
+          entityId: storedEvent.entityId,
+          noteId: storedEvent.noteId ?? null,
+          reviewedAt: timestamp,
+          reviewDay,
+          rating: 'undo',
+          durationMs: 0,
+          scheduler: storedEvent.scheduler,
+          algorithmVersion: storedEvent.algorithmVersion,
+          previousState: storedEvent.nextState ? JSON.parse(JSON.stringify(storedEvent.nextState)) : null,
+          nextState: schedUndo.restoredState ? JSON.parse(JSON.stringify(schedUndo.restoredState)) : null,
+          explain: options.reason || `撤销卡片评分（原评分：${storedEvent.rating}，事件 ${storedEvent.eventId}），已恢复至评分前状态。`,
+          undoneByEventId: null,
+        };
+        let undoEvent = compensationEvent;
+        try {
+          const appended = await analytics.eventStore.appendUndo(compensationEvent, storedEvent.eventId);
+          undoEvent = appended?.event || compensationEvent;
+        } catch (error) {
+          console.warn('[MemoFlow] undo compensating log write failed after state restore', error);
+        }
+
         const resolvedFile = this._resolveCardFileForProjection({
           file: options.file || null,
           filePath: options.filePath || null,
@@ -3103,12 +3461,6 @@ class MemoFlowPlugin extends BasePlugin {
         });
         if (typeof scheduler?.invalidateCache === 'function') {
           scheduler.invalidateCache(resolvedFile?.path || options.filePath || null);
-        }
-        if (typeof this.saveSettings === 'function') {
-          await this.saveSettings();
-        }
-        if (typeof this._invalidateIRCollection === 'function') {
-          this._invalidateIRCollection(false);
         }
         this._triggerCardNoteProjectionAsync({
           file: resolvedFile,
@@ -3119,10 +3471,10 @@ class MemoFlowPlugin extends BasePlugin {
         return {
           ok: true,
           eventId: storedEvent.eventId,
-          undoEventId: undoRes.undoEvent?.eventId || null,
-          undoEvent: undoRes.undoEvent || null,
+          undoEventId: undoEvent.eventId,
+          undoEvent,
           cardId: storedEvent.entityId,
-          restoredState: undoRes.restoredState,
+          restoredState: schedUndo.restoredState,
         };
       }
     }
@@ -3272,12 +3624,21 @@ class MemoFlowPlugin extends BasePlugin {
         ? batch.revisions.filter(entry => entry && entry.topicId && Number.isInteger(entry.revision))
         : [];
       if (!revisions.length) return null;
+      const revisionByTopic = new Map(revisions.map(entry => [String(entry.topicId).toLowerCase(), entry.revision]));
       const appliedItems = batch.items.filter(item => item && item.topicId && appliedIds.has(String(item.topicId).toLowerCase()));
       let restorableCount = appliedItems.length;
       if (typeof this._mfUs1RowByTopicId === 'function' && typeof this._mfUs1NotBeforeOf === 'function') {
         restorableCount = appliedItems.filter(item => {
           const row = this._mfUs1RowByTopicId(item.topicId);
-          return Boolean(row && this._mfUs1NotBeforeOf(row) === item.notBefore);
+          if (!row) return false;
+          if (this._mfUs1NotBeforeOf(row) !== item.notBefore) return false;
+          const expectedRev = revisionByTopic.get(String(item.topicId).toLowerCase());
+          const rawRev = row.fm && row.fm.mf_revision;
+          if (Number.isInteger(expectedRev) && rawRev != null) {
+            const actualRev = Number.isInteger(rawRev) ? rawRev : Number(rawRev);
+            if (Number.isFinite(actualRev) && actualRev !== expectedRev) return false;
+          }
+          return true;
         }).length;
       }
       if (!restorableCount) return null;
@@ -3345,10 +3706,15 @@ class MemoFlowPlugin extends BasePlugin {
       overdueCount: overdue.length,
       latestMercyBatch,
       buildPreview: days => this.previewOverloadMercy(days),
-      onChoose: async days => {
-        const res = await this.spreadOverdue(overdue, days);
-        this._scheduleStatusBarRefresh?.(0);
-        return res;
+      onChoose: async (days, preview = null) => {
+        this._pendingOverloadPreview = preview || null;
+        try {
+          const res = await this.spreadOverdue(overdue, days);
+          this._scheduleStatusBarRefresh?.(0);
+          return res;
+        } finally {
+          this._pendingOverloadPreview = null;
+        }
       },
       onUndo: () => this.undoLastMercy(),
     }).open();

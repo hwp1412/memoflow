@@ -75,7 +75,6 @@ function blockersFor(evidence = {}, conditions) {
   const migration = migrationRequirement(evidence);
   if (migration.indexUnknown) blockers.push('MIGRATION_INDEX_UNKNOWN');
   if (!conditions.migrationComplete && !migration.indexUnknown) blockers.push('MIGRATION_INCOMPLETE');
-  if (!migration.notRequired && !conditions.backupVerified) blockers.push('BACKUP_NOT_VERIFIED');
   if (conditions.pendingRecovery) blockers.push('PENDING_RECOVERY');
   if (evidence.recoveryHealthy === false) blockers.push('RECOVERY_UNHEALTHY');
   if (evidence.batchRecoveryError) blockers.push('BATCH_RECOVERY_UNKNOWN');
@@ -86,7 +85,7 @@ function blockersFor(evidence = {}, conditions) {
   if (!conditions.storageSupportsCas) blockers.push('STORAGE_WITHOUT_CAS');
   if (evidence.transportAvailable === false) blockers.push('NO_HOST_TRANSPORT');
   else if (evidence.runtimeAuthorized === false) blockers.push('RUNTIME_AUTHORIZATION_REQUIRED');
-  return blockers;
+  return [...new Set(blockers)];
 }
 
 function createActivationCoordinator({ approvalProvider = null } = {}) {
@@ -112,10 +111,10 @@ function createActivationCoordinator({ approvalProvider = null } = {}) {
   // never be re-used.
   function authorize(evidence = {}, options = {}) {
     const evaluation = evaluate(evidence, options);
-    if (!evaluation.allowed) return { ok: false, blockers: evaluation.blockers, evaluation };
+    if (!evaluation.allowed) return { ok: false, blockers: [...new Set(evaluation.blockers)], evaluation };
     const approved = typeof approvalProvider === 'function' && approvalProvider(evaluation) === true;
     if (!approved) {
-      return { ok: false, blockers: [...evaluation.blockers, 'ACTIVATION_NOT_APPROVED'], evaluation };
+      return { ok: false, blockers: [...new Set([...evaluation.blockers, 'ACTIVATION_NOT_APPROVED'])], evaluation };
     }
     const authorization = issueSyntheticHostAuthorization();
     session = { authorization, issuedAt: new Date().toISOString(), revoked: false, conditions: evaluation.conditions };

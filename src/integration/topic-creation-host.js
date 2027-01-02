@@ -26,6 +26,7 @@ const { fail } = require('../scheduling/errors.js');
 const SYNTHETIC_CREATION_AUTHORIZATIONS = new WeakSet();
 
 const CANONICAL_KEYS = Object.freeze([
+  'status',
   'priority',
   'next_review',
   'interval',
@@ -154,10 +155,22 @@ function resolveNextReview(nextReview, topic) {
 function composeCreationContent({ content, topic, nextReview } = {}) {
   if (!topic || typeof topic !== 'object') fail('E_TOPIC_REQUIRED', 'a planned topic is required');
   const nextReviewValue = resolveNextReview(nextReview, topic);
+  const statusValue = typeof topic.status === 'string' && topic.status.trim() ? topic.status.trim() : 'active';
   const { lines, body } = splitFrontmatter(content);
   assertNoDuplicateCanonicalKeys(lines);
-  const preserved = lines.filter(line => line.length > 0 && !isCanonicalLine(line));
+  let replacedStatus = false;
+  const preserved = [];
+  for (const line of lines) {
+    if (!line.length) continue;
+    if (/^status:/.test(line)) {
+      preserved.push(`status: ${statusValue}`);
+      replacedStatus = true;
+      continue;
+    }
+    if (!isCanonicalLine(line)) preserved.push(line);
+  }
   const canonical = [
+    ...(replacedStatus ? [] : [`status: ${statusValue}`]),
     `priority: ${topic.priority}`,
     `next_review: ${nextReviewValue}`,
     `interval: ${topic.mf_interval_days}`,
@@ -257,7 +270,15 @@ async function executeTopicCreation({ plan, vault, path, content, authorization 
     const written = await vault.read(vault.getAbstractFileByPath(path));
     const persistedId = readFrontmatterKey(written, 'mf_id');
     const persistedRevision = readFrontmatterKey(written, 'mf_revision');
-    if (persistedId === plan.topic.mf_id && Number(persistedRevision) === plan.topic.mf_revision) {
+    const persistedStatus = readFrontmatterKey(written, 'status');
+    const expectedStatus = typeof plan.topic.status === 'string' && plan.topic.status.trim()
+      ? plan.topic.status.trim()
+      : 'active';
+    if (
+      persistedId === plan.topic.mf_id
+      && Number(persistedRevision) === plan.topic.mf_revision
+      && persistedStatus === expectedStatus
+    ) {
       outcome.verified = true;
     } else {
       outcome.status = 'partial';
@@ -266,8 +287,10 @@ async function executeTopicCreation({ plan, vault, path, content, authorization 
         code: 'E_READBACK_MISMATCH',
         persistedId,
         persistedRevision,
+        persistedStatus,
         expectedId: plan.topic.mf_id,
         expectedRevision: plan.topic.mf_revision,
+        expectedStatus,
       });
     }
   } catch (error) {

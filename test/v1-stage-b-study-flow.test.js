@@ -257,27 +257,67 @@ test('Stage B 1b: quickAdmitFile lazily authorizes healthy Unified vault but sta
 // 2. Zero-friction startup entry
 // ---------------------------------------------------------------------------
 
-test('Stage B 2: ribbon play icon, status bar pill, and auto_start_on_open behavior', async t => {
+test('Stage B 2: ribbon dashboard icon with right-click menu, status bar pill, and auto_start_on_open behavior', async t => {
   const frozen = withFrozenDate(t);
   const today = dateCore.formatDate(frozen, 'YYYY-MM-DD');
   const { plugin, app } = createPlugin({ settings: makeSettings({ mf_us1_mode: 'unified' }, today), today });
 
   const ribbons = [];
+  const ribbonEl = makeRichElement('div');
   const statusEl = makeRichElement('div');
+  let dashboardCalls = 0;
   let startCalls = 0;
-  plugin.addRibbonIcon = (icon, title, cb) => ribbons.push({ icon, title, cb });
+  let cardReviewCalls = 0;
+  let queueCalls = 0;
+  plugin.addRibbonIcon = (icon, title, cb) => {
+    ribbons.push({ icon, title, cb });
+    return ribbonEl;
+  };
   plugin.addStatusBarItem = () => statusEl;
   plugin.registerMarkdownCodeBlockProcessor = () => {};
   plugin.registerMarkdownPostProcessor = () => {};
   plugin.registerEditorExtension = () => {};
+  plugin.openMemoFlow = async () => { dashboardCalls += 1; };
   plugin.startLearning = async () => { startCalls += 1; };
+  plugin.openCardReview = async () => { cardReviewCalls += 1; };
+  plugin._activateQueueView = async () => { queueCalls += 1; };
   plugin._syncReadingSurface = () => {};
   plugin._scheduleAllCardNoteProjection = () => {};
 
   await plugin.onload();
-  assert.equal(ribbons[0].icon, 'play');
+  assert.equal(ribbons[0].icon, 'layout-dashboard');
   ribbons[0].cb();
+  assert.equal(dashboardCalls, 1);
+  assert.equal(startCalls, 0);
+
+  // Right-click on the ribbon icon opens the native 4-item quick menu
+  const origOpenMenu = plugin._openRibbonMenu.bind(plugin);
+  let openedMenu = null;
+  plugin._openRibbonMenu = event => {
+    openedMenu = origOpenMenu(event);
+    return openedMenu;
+  };
+  let prevented = false;
+  ribbonEl.dispatchEvent({ type: 'contextmenu', preventDefault() { prevented = true; }, clientX: 24, clientY: 88 });
+  assert.equal(prevented, true);
+  assert.ok(openedMenu);
+  assert.deepEqual(openedMenu.items.map(i => i.title), [
+    '打开 MemoFlow 面板',
+    '开始今日学习',
+    '卡片复习',
+    '打开学习队列',
+  ]);
+  assert.equal(openedMenu.separators, 1);
+  assert.equal(openedMenu.shownEvent?.clientX, 24);
+  assert.equal(openedMenu.shownEvent?.clientY, 88);
+  openedMenu.items[0].handler();
+  openedMenu.items[1].handler();
+  openedMenu.items[2].handler();
+  openedMenu.items[3].handler();
+  assert.equal(dashboardCalls, 2);
   assert.equal(startCalls, 1);
+  assert.equal(cardReviewCalls, 1);
+  assert.equal(queueCalls, 1);
 
   // Add 1 due unified topic -> pill shows "▶ 今日待学 1"
   const topicFile = makeFile(app, 'Sources/DueTopic.md', {

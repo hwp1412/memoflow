@@ -189,6 +189,278 @@ function shouldRefreshUI(result) {
   return result.status === 'applied' || result.status === 'duplicate' || result.status === 'legacy';
 }
 
+function firstInteger(...values) {
+  for (const value of values) {
+    if (Number.isInteger(value)) return value;
+  }
+  return null;
+}
+
+function gradeDecision(overrides = {}) {
+  const details = overrides.details || {};
+  return {
+    status: overrides.status || 'unknown',
+    advance: overrides.advance === true,
+    confirmed: overrides.confirmed === true,
+    lockGrade: overrides.lockGrade === true,
+    refreshBeforeRetry: overrides.refreshBeforeRetry === true,
+    actionHint: overrides.actionHint || 'none',
+    reason: overrides.reason ?? null,
+    message: overrides.message ?? null,
+    noticeTimeout: overrides.noticeTimeout ?? 9000,
+    details: {
+      action: details.action ?? 'ADVANCED',
+      eventId: details.eventId ?? null,
+      expectedRevision: Number.isInteger(details.expectedRevision) ? details.expectedRevision : null,
+      currentRevision: Number.isInteger(details.currentRevision) ? details.currentRevision : null,
+    },
+    outcome: overrides.outcome ?? null,
+  };
+}
+
+// Single authoritative resolver for reading-topic grade outcomes across the
+// reading bar, PDF action bar, unified review view, and gradeCurrent().
+// Only confirmed `applied` (or legacy boolean `true`) and verified same-event
+// `duplicate` may advance / remove the topic from the active session.
+function resolveGradeOutcome(rawOutcome, context = {}) {
+  const action = context.action || 'ADVANCED';
+  const expectedEventId = context.expectedEventId ?? null;
+  const expectedRevision = firstInteger(context.expectedRevision);
+  const currentRevision = firstInteger(context.currentRevision);
+  const baseDetails = { action, eventId: expectedEventId, expectedRevision, currentRevision };
+
+  if (rawOutcome === true) {
+    return gradeDecision({
+      status: 'applied',
+      advance: true,
+      confirmed: true,
+      actionHint: 'none',
+      details: baseDetails,
+      outcome: rawOutcome,
+    });
+  }
+
+  if (rawOutcome === undefined || rawOutcome === false) {
+    return gradeDecision({
+      status: 'cancelled',
+      advance: false,
+      confirmed: false,
+      actionHint: 'none',
+      details: baseDetails,
+      outcome: rawOutcome ?? null,
+    });
+  }
+
+  if (!rawOutcome || typeof rawOutcome !== 'object' || typeof rawOutcome.status !== 'string') {
+    const isEmpty = rawOutcome == null;
+    return gradeDecision({
+      status: isEmpty ? 'empty' : 'unknown',
+      advance: false,
+      confirmed: false,
+      actionHint: 'retry',
+      reason: isEmpty ? 'E_EMPTY_GRADE_RESULT' : 'E_UNKNOWN_GRADE_RESULT',
+      message: '评阅结果为空或未返回有效状态，未从学习队列移除，请核对后重试。',
+      details: baseDetails,
+      outcome: rawOutcome ?? null,
+    });
+  }
+
+  const record = rawOutcome.record && typeof rawOutcome.record === 'object' ? rawOutcome.record : null;
+  const resolvedAction = rawOutcome.action || rawOutcome.type || record?.type || action;
+  const resolvedEventId = record?.eventId ?? rawOutcome.eventId ?? expectedEventId ?? rawOutcome.requestedEventId ?? null;
+  const resolvedExpectedRev = firstInteger(rawOutcome.expectedRevision, record?.expectedRevision, expectedRevision);
+  const resolvedCurrentRev = firstInteger(rawOutcome.currentRevision, rawOutcome.actualRevision, record?.actualRevision, currentRevision);
+  const details = {
+    action: resolvedAction,
+    eventId: resolvedEventId,
+    expectedRevision: resolvedExpectedRev,
+    currentRevision: resolvedCurrentRev,
+  };
+
+  const status = rawOutcome.status;
+
+  if (status === 'applied') {
+    if (rawOutcome.persisted === false || rawOutcome.verified === false || rawOutcome.requiresManualRecovery === true) {
+      return gradeDecision({
+        status: 'uncertain',
+        advance: false,
+        confirmed: false,
+        lockGrade: true,
+        actionHint: 'verify-event',
+        reason: rawOutcome.reason || 'E_WRITE_UNVERIFIED',
+        message: `评阅写入结果尚未核实（${rawOutcome.reason || 'E_WRITE_UNVERIFIED'}）：已保留当前材料并暂时禁用再次评分，请先核对原事件与笔记状态，不要重复提交。`,
+        noticeTimeout: 12000,
+        details,
+        outcome: rawOutcome,
+      });
+    }
+    if (rawOutcome.writesPerformed === false && rawOutcome.verified !== true && rawOutcome.recovered !== true) {
+      return gradeDecision({
+        status: 'unknown',
+        advance: false,
+        confirmed: false,
+        actionHint: 'retry',
+        reason: rawOutcome.reason || 'E_WRITE_NOT_CONFIRMED',
+        message: '评阅写入未获确认，未从学习队列移除，请重试。',
+        details,
+        outcome: rawOutcome,
+      });
+    }
+    return gradeDecision({
+      status: 'applied',
+      advance: true,
+      confirmed: true,
+      actionHint: 'none',
+      details,
+      outcome: rawOutcome,
+    });
+  }
+
+  if (status === 'duplicate') {
+    const reqEventId = expectedEventId ?? rawOutcome.requestedEventId ?? null;
+    const recordEventId = record?.eventId ?? rawOutcome.eventId ?? null;
+    let verifiedSameEvent = true;
+
+    if (rawOutcome.verified === false || rawOutcome.persisted === false) verifiedSameEvent = false;
+    if (rawOutcome.eventId && record?.eventId && rawOutcome.eventId !== record.eventId) verifiedSameEvent = false;
+    if (reqEventId && recordEventId && recordEventId !== reqEventId) verifiedSameEvent = false;
+    if (reqEventId && !recordEventId) verifiedSameEvent = false;
+    if (context.topicId && record?.topicId && String(record.topicId).toLowerCase() !== String(context.topicId).toLowerCase()) {
+      verifiedSameEvent = false;
+    }
+    if (record?.type && resolvedAction && record.type !== resolvedAction) verifiedSameEvent = false;
+
+    const hasAppliedProof = Boolean(
+      record
+      && record.status === 'applied'
+      && Boolean(record.eventId)
+      && record.result !== 'no-op'
+      && record.result !== 'NO_STATE_CHANGE',
+    );
+    const hasExplicitVerifiedProof = rawOutcome.verified === true && (!reqEventId || recordEventId === reqEventId);
+
+    if (verifiedSameEvent && (hasAppliedProof || hasExplicitVerifiedProof)) {
+      return gradeDecision({
+        status: 'duplicate',
+        advance: true,
+        confirmed: true,
+        actionHint: 'none',
+        message: '该评阅事件此前已确认生效，已继续下一项。',
+        noticeTimeout: 5000,
+        details,
+        outcome: rawOutcome,
+      });
+    }
+
+    return gradeDecision({
+      status: 'uncertain',
+      advance: false,
+      confirmed: false,
+      lockGrade: true,
+      actionHint: 'verify-event',
+      reason: rawOutcome.reason || 'E_DUPLICATE_UNVERIFIED',
+      message: '收到重复评阅回执但无法核实原事件已成功写入，已保留当前材料并暂时禁用再次评分，请先核对状态。',
+      noticeTimeout: 12000,
+      details,
+      outcome: rawOutcome,
+    });
+  }
+
+  if (status === 'conflict') {
+    const reason = rawOutcome.reason || 'E_CONFLICT';
+    const expectedText = resolvedExpectedRev != null ? `v${resolvedExpectedRev}` : '未知';
+    const currentText = resolvedCurrentRev != null ? `v${resolvedCurrentRev}` : '未知';
+    const message = reason === 'E_TOPIC_NOT_ACTIVE'
+      ? `评阅写入冲突（${reason}）：本次动作 ${resolvedAction}，期望版本 ${expectedText}，当前版本 ${currentText}；笔记当前不是 active 状态，未从队列移除，请刷新核对。`
+      : `评阅写入冲突（${reason}）：本次动作 ${resolvedAction}，期望版本 ${expectedText}，当前版本 ${currentText}；笔记可能已被修改，已刷新并留在当前材料，请核对差异后重试。`;
+    return gradeDecision({
+      status: 'conflict',
+      advance: false,
+      confirmed: false,
+      refreshBeforeRetry: true,
+      actionHint: 'refresh-retry',
+      reason,
+      message,
+      noticeTimeout: 10000,
+      details,
+      outcome: rawOutcome,
+    });
+  }
+
+  if (status === 'failed') {
+    const reason = rawOutcome.reason || 'E_GRADE_FAILED';
+    return gradeDecision({
+      status: 'failed',
+      advance: false,
+      confirmed: false,
+      actionHint: 'retry',
+      reason,
+      message: `评阅写入失败（${reason}）：未从学习队列移除，请重试。`,
+      noticeTimeout: 9000,
+      details,
+      outcome: rawOutcome,
+    });
+  }
+
+  if (status === 'uncertain') {
+    const reason = rawOutcome.reason || 'E_WRITE_UNCERTAIN';
+    return gradeDecision({
+      status: 'uncertain',
+      advance: false,
+      confirmed: false,
+      lockGrade: true,
+      actionHint: 'verify-event',
+      reason,
+      message: `评阅写入结果不确定（${reason}）：已保留当前材料并暂时禁用再次评分，请先核对原事件与笔记状态，不要重复提交。`,
+      noticeTimeout: 12000,
+      details,
+      outcome: rawOutcome,
+    });
+  }
+
+  if (status === 'requires-manual-recovery') {
+    const reason = rawOutcome.reason || 'E_MANUAL_RECOVERY';
+    return gradeDecision({
+      status: 'requires-manual-recovery',
+      advance: false,
+      confirmed: false,
+      actionHint: 'diagnose-recover',
+      reason,
+      message: `评阅需要人工核对与恢复（${reason}）：已保留当前材料，请打开状态诊断核对事件并执行恢复。`,
+      noticeTimeout: 12000,
+      details,
+      outcome: rawOutcome,
+    });
+  }
+
+  if (status === 'no-op') {
+    const reason = rawOutcome.reason || 'NO_STATE_CHANGE';
+    return gradeDecision({
+      status: 'no-op',
+      advance: false,
+      confirmed: false,
+      actionHint: 'none',
+      reason,
+      message: NO_OP_MESSAGES[reason] || '本次评阅未产生状态变化，已留在当前材料。',
+      noticeTimeout: 7000,
+      details,
+      outcome: rawOutcome,
+    });
+  }
+
+  return gradeDecision({
+    status: 'unknown',
+    advance: false,
+    confirmed: false,
+    actionHint: 'retry',
+    reason: rawOutcome.reason || `E_UNKNOWN_STATUS_${status}`,
+    message: `评阅返回未知状态（${status}）：已留在当前材料，请核对后重试。`,
+    noticeTimeout: 9000,
+    details,
+    outcome: rawOutcome,
+  });
+}
+
 module.exports = {
   ACTION_KIND,
   MAX_POSTPONE_DAYS,
@@ -196,4 +468,5 @@ module.exports = {
   buildEventPayload,
   describeOutcome,
   shouldRefreshUI,
+  resolveGradeOutcome,
 };

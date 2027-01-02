@@ -239,6 +239,15 @@ function createSuperMemoHostBridge(deps = {}) {
     const mode = confirmation.mode || getMode();
     const guard = autoPolicy.assertPolicyExecutionAllowed(plan, { ...confirmation, mode });
     if (!guard.ok) return guard;
+    if (confirmation.today != null && plan.today !== confirmation.today) {
+      return {
+        ok: false,
+        applied: false,
+        code: 'E_MERCY_PLAN_STALE',
+        message: `自动过载延期预览已过期（预览日期 ${plan.today}，当前日期 ${confirmation.today}），请重建预览。`,
+        guard,
+      };
+    }
     if (!vaultWriter || !hasFn(vaultWriter, 'applyMercyBatch')) {
       return {
         ok: true,
@@ -251,10 +260,39 @@ function createSuperMemoHostBridge(deps = {}) {
     const result = await vaultWriter.applyMercyBatch({
       batchId: plan.batchId,
       planHash: plan.planHash,
+      today: plan.today,
+      windowDays: plan.windowDays,
+      mode,
       items: plan.postponedItems.filter(item => item.changed),
       rollbackEntries: plan.rollbackEntries,
     });
-    return { ok: true, applied: true, guard, result };
+    if (result && result.ok === false) {
+      return {
+        ok: false,
+        applied: false,
+        code: result.code || result.reason || 'E_AUTO_POSTPONE_FAILED',
+        message: result.message || '自动过载延期未能应用。',
+        status: result.status || 'failed',
+        hasConflicts: Boolean((result.conflictCount || result.counts?.conflict || 0) > 0),
+        partial: result.status === 'partial',
+        guard,
+        result,
+      };
+    }
+    const hasCount = result && typeof result.appliedCount === 'number';
+    const applied = hasCount ? result.appliedCount > 0 : true;
+    const conflictCount = result?.conflictCount ?? result?.counts?.conflict ?? 0;
+    const uncertainCount = result?.uncertainCount ?? result?.counts?.uncertain ?? 0;
+    return {
+      ok: true,
+      applied,
+      status: result?.status || (applied ? 'applied' : 'failed'),
+      hasConflicts: conflictCount > 0,
+      hasUncertain: uncertainCount > 0,
+      partial: result?.status === 'partial',
+      guard,
+      result,
+    };
   }
 
   function interleaveWithSettingsRatio(items, score = () => 0, overrideOptions = undefined) {

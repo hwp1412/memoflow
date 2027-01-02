@@ -99,17 +99,39 @@ function compareItemKeys(left, right) {
 }
 
 function normalizeItem(item) {
-  return {
+  const normalized = {
     topicId: item && item.topicId != null ? item.topicId : null,
     path: item && item.path != null ? item.path : null,
     basename: item && item.basename != null ? item.basename : null,
     notBefore: item && item.notBefore != null ? item.notBefore : null,
     currentNotBefore: item && item.currentNotBefore != null ? item.currentNotBefore : null,
   };
+  // Include snapshot fields whenever present so new previews guard against
+  // stale revisions / drifted metadata, while legacy 5-field persisted batches
+  // still match their original previewDigest during undo.
+  if (item && item.revisionBefore !== undefined) {
+    normalized.revisionBefore = Number.isInteger(item.revisionBefore) ? item.revisionBefore : null;
+  }
+  if (item && item.status !== undefined) {
+    normalized.status = item.status == null ? null : String(item.status);
+  }
+  if (item && item.idealDue !== undefined) {
+    normalized.idealDue = item.idealDue == null ? null : String(item.idealDue);
+  }
+  if (item && item.priority !== undefined) {
+    const p = Number(item.priority);
+    normalized.priority = item.priority != null && Number.isFinite(p) ? p : null;
+  }
+  if (item && item.estimatedMinutes !== undefined) {
+    const m = Number(item.estimatedMinutes);
+    normalized.estimatedMinutes = item.estimatedMinutes != null && Number.isFinite(m) ? m : null;
+  }
+  return normalized;
 }
 
-// Canonical item set: order-independent, five public fields only. Additional
-// fields never enter the digest (the preview contract exposes exactly five).
+// Canonical item set: order-independent. New previews carry 10 snapshot fields
+// (5 core + revisionBefore/status/idealDue/priority/estimatedMinutes); legacy
+// 5-field records keep their original 5-field digest for undo compatibility.
 function digestOfPreview({ batchId, today, windowDays, items }) {
   const normalized = items.map(normalizeItem).sort(compareItemKeys);
   return sha256Hex(stableStringify({
@@ -184,19 +206,103 @@ function indexTopicPresentation(topics) {
     const basename = typeof topic.basename === 'string' && topic.basename
       ? topic.basename
       : basenameOf(path);
-    byId.set(stableId, { path, basename });
+    const status = typeof topic.status === 'string' && topic.status ? topic.status : 'active';
+    const type = typeof topic.type === 'string' && topic.type ? topic.type : null;
+    byId.set(stableId, { path, basename, status, type });
   }
   return byId;
 }
 
 function toPreviewItem(allocationItem, presentation) {
-  const found = presentation.get(allocationItem.stableId) || { path: null, basename: null };
+  const found = presentation.get(allocationItem.stableId) || { path: null, basename: null, status: 'active', type: null };
   return {
     topicId: allocationItem.stableId,
     path: found.path,
     basename: found.basename,
     notBefore: allocationItem.notBeforeAfter,
     currentNotBefore: allocationItem.notBeforeBefore == null ? null : allocationItem.notBeforeBefore,
+    revisionBefore: Number.isInteger(allocationItem.revisionBefore) ? allocationItem.revisionBefore : null,
+    status: found.status || 'active',
+    idealDue: allocationItem.idealDue ?? null,
+    priority: Number.isFinite(Number(allocationItem.priority)) ? Number(allocationItem.priority) : null,
+    estimatedMinutes: Number.isFinite(Number(allocationItem.estimatedMinutes)) ? Number(allocationItem.estimatedMinutes) : null,
+  };
+}
+
+function buildMercyPreviewFromItems({
+  batchId,
+  today,
+  windowDays = 7,
+  items = [],
+  summary = null,
+  slots = [],
+  explain = null,
+  algorithmVersion = 1,
+} = {}) {
+  assertDateString(today, 'today');
+  if (typeof batchId !== 'string' || !batchId.trim()) {
+    fail('E_MERCY_BATCH_ID_INVALID', 'batchId is required', { field: 'batchId' });
+  }
+  const win = Number.isInteger(Number(windowDays)) ? Number(windowDays) : 7;
+  const normalizedItems = (Array.isArray(items) ? items : [])
+    .map(raw => {
+      const topicId = raw?.topicId ?? raw?.stableId ?? raw?.snapshot?.topicId ?? null;
+      const itemPath = raw?.path ?? null;
+      const basename = raw?.basename ?? raw?.title ?? basenameOf(itemPath);
+      const notBefore = raw?.notBefore ?? raw?.notBeforeAfter ?? raw?.nextNotBefore ?? raw?.patch?.mf_not_before ?? null;
+      const currentNotBefore = raw?.currentNotBefore !== undefined
+        ? (raw.currentNotBefore == null ? null : raw.currentNotBefore)
+        : (raw?.notBeforeBefore !== undefined
+          ? (raw.notBeforeBefore == null ? null : raw.notBeforeBefore)
+          : (raw?.previousNotBefore == null ? null : raw.previousNotBefore));
+      const rawRev = raw?.revisionBefore ?? raw?.snapshot?.revisionBefore;
+      const revisionBefore = Number.isInteger(rawRev) ? rawRev : null;
+      const status = raw?.status ?? raw?.snapshot?.status ?? 'active';
+      const idealDue = raw?.idealDue ?? raw?.snapshot?.idealDue ?? null;
+      const rawPrio = raw?.priority ?? raw?.snapshot?.priority;
+      const priority = rawPrio != null && Number.isFinite(Number(rawPrio)) ? Number(rawPrio) : null;
+      const rawMins = raw?.estimatedMinutes ?? raw?.snapshot?.estimatedMinutes;
+      const estimatedMinutes = rawMins != null && Number.isFinite(Number(rawMins)) ? Number(rawMins) : null;
+      return normalizeItem({
+        topicId,
+        path: itemPath,
+        basename,
+        notBefore,
+        currentNotBefore,
+        revisionBefore,
+        status,
+        idealDue,
+        priority,
+        estimatedMinutes,
+      });
+    })
+    .sort(compareItemKeys);
+
+  const previewDigest = digestOfPreview({
+    batchId,
+    today,
+    windowDays: win,
+    items: normalizedItems,
+  });
+
+  const plan = planBatch({
+    kind: MERCY_KIND,
+    batchId,
+    today,
+    items: normalizedItems.map(item => ({ ...item })),
+  });
+
+  return {
+    batchId,
+    previewDigest,
+    today,
+    windowDays: win,
+    items: normalizedItems,
+    summary: summary ? { ...summary, itemCount: normalizedItems.length } : { itemCount: normalizedItems.length },
+    plan,
+    slots: Array.isArray(slots) ? slots : [],
+    explain,
+    algorithmVersion,
   };
 }
 
@@ -572,6 +678,7 @@ function describeMercyOutcome(outcome) {
 
 module.exports = {
   buildMercyPreview,
+  buildMercyPreviewFromItems,
   confirmMercyPreview,
   applyMercyHost,
   undoMercyHost,

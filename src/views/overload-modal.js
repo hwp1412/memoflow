@@ -144,12 +144,19 @@ class MemoFlowOverloadModal extends Modal {
     const itemList = contentEl.createDiv({ cls: 'mf-overload-items' });
     const shown = preview.items.slice(0, MAX_PREVIEW_ITEMS);
     for (const item of shown) {
+      const beforeDue = item.effectiveDueBefore
+        || (item.currentNotBefore && item.idealDue && item.currentNotBefore > item.idealDue ? item.currentNotBefore : item.idealDue)
+        || item.currentNotBefore
+        || '—';
+      const afterDue = item.effectiveDueAfter
+        || (item.notBefore && item.idealDue && item.notBefore > item.idealDue ? item.notBefore : item.notBefore)
+        || '—';
       const row = itemList.createDiv({ cls: 'mf-overload-item' });
-      row.createSpan({ cls: 'mf-overload-item-prio', text: `P${item.priority}` });
+      row.createSpan({ cls: 'mf-overload-item-prio', text: `P${item.priority ?? 50}` });
       row.createSpan({ cls: 'mf-overload-item-title', text: item.title || item.path || item.topicId });
       row.createSpan({
         cls: 'mf-overload-item-dates',
-        text: `${item.effectiveDueBefore || item.idealDue} → ${item.effectiveDueAfter || item.notBefore}`,
+        text: `${beforeDue} → ${afterDue}`,
       });
     }
     if (preview.items.length > MAX_PREVIEW_ITEMS) {
@@ -174,9 +181,10 @@ class MemoFlowOverloadModal extends Modal {
 
   _commitWindow(days) {
     if (this.chosen) return;
+    const confirmedPreview = this.preview || null;
     this.chosen = true;
     this.close();
-    Promise.resolve(this.onChoose?.(days)).catch(error => console.error('[MemoFlow] overload failed', error));
+    Promise.resolve(this.onChoose?.(days, confirmedPreview)).catch(error => console.error('[MemoFlow] overload failed', error));
   }
 
   onClose() {

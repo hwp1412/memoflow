@@ -444,7 +444,36 @@ function loadPluginClass() {
     TFile: MockTFile,
     TFolder: MockTFolder,
     FileSystemAdapter: class MockFileSystemAdapter {},
-    Menu: class MockMenu {},
+    Menu: class MockMenu {
+      constructor() {
+        this.items = [];
+        this.separators = 0;
+        this.shownEvent = null;
+        this.shownPosition = null;
+        MockMenu.lastMenu = this;
+      }
+      addItem(cb) {
+        const entry = { title: '', icon: null, handler: null };
+        const item = {
+          setTitle(title) { entry.title = String(title); return item; },
+          setIcon(icon) { entry.icon = icon; return item; },
+          onClick(handler) { entry.handler = handler; return item; },
+        };
+        if (typeof cb === 'function') cb(item);
+        this.items.push(entry);
+        return this;
+      }
+      addSeparator() {
+        this.separators += 1;
+        return this;
+      }
+      showAtMouseEvent(event) {
+        this.shownEvent = event;
+      }
+      showAtPosition(pos) {
+        this.shownPosition = pos;
+      }
+    },
     MarkdownView: class MockMarkdownView {},
     Notice: MockNotice,
     parseYaml: () => ({}),

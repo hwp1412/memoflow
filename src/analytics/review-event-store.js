@@ -520,6 +520,21 @@ class ReviewEventStore {
           event: JSON.parse(JSON.stringify(index.get(normalized.eventId))),
         };
       }
+      // Cross-month idempotency: if a retry arrives carrying a later month's
+      // date, never write a second copy into the new shard.
+      const shards = await this.listShards();
+      for (const otherShard of shards) {
+        if (otherShard === shardKey) continue;
+        const otherIndex = await this._getShardIndex(otherShard);
+        if (otherIndex.has(normalized.eventId)) {
+          return {
+            ok: true,
+            deduplicated: true,
+            shard: this.shardFileName(otherShard),
+            event: JSON.parse(JSON.stringify(otherIndex.get(normalized.eventId))),
+          };
+        }
+      }
       await this._appendRawLine(shardKey, JSON.stringify(normalized));
       index.set(normalized.eventId, normalized);
       return {

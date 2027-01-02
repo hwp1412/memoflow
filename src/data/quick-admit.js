@@ -63,6 +63,7 @@ function isAutoAdmitInboxCandidate(filePath, settings = {}) {
 function isAdmittedMarkdownFrontmatter(frontmatter) {
   if (!frontmatter || typeof frontmatter !== 'object') return false;
   if (['source', 'extract', 'card'].includes(String(frontmatter.type || '').trim())) return true;
+  if (String(frontmatter.mf_extract_role || '').trim().toLowerCase() === 'ignored') return true;
   return frontmatter.mf_id != null && String(frontmatter.mf_id).trim() !== '';
 }
 

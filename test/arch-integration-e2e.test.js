@@ -568,6 +568,7 @@ test('E2E-4: SuperMemo Stage B wiring (Schedule extract/cloze, Task, Ignore, Hig
       mf_not_before: null,
       mf_interval_days: 12,
       a_factor: 1.8,
+      estimated_minutes: 15,
     },
     '# Overload Candidate\n',
   );
