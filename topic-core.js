@@ -139,6 +139,7 @@ function interleaveLearningItems(items, score = () => 0, options = undefined) {
 
 const {
   interleaveByRatio,
+  interleavePreservingOrder,
   parseTopicItemRatio,
   normalizeTopicItemRatio,
   RATIO_PRESETS,
@@ -155,6 +156,7 @@ module.exports = {
   progressAwareAFactor,
   hasProgressAdvanced,
   interleaveLearningItems: interleaveLearningItemsWithRatio,
+  interleavePreservingOrder,
   parseTopicItemRatio,
   normalizeTopicItemRatio,
   RATIO_PRESETS,

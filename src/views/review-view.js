@@ -300,15 +300,46 @@ class MemoFlowReviewView extends ItemView {
       return;
     }
 
-    const path = this.paths[this.index];
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) {
-      this.index += 1;
-      if (this.index >= this.paths.length) return this.render();
-      return this.render();
+    let file = null;
+    let fm = null;
+    let type = null;
+    const skippedReasons = [];
+    while (this.index < this.paths.length) {
+      const candidatePath = this.paths[this.index];
+      if (typeof this.plugin._resolveEligibleSessionCandidate === 'function') {
+        const verdict = this.plugin._resolveEligibleSessionCandidate(candidatePath);
+        if (verdict && verdict.eligible && verdict.file) {
+          file = verdict.file;
+          fm = verdict.fm;
+          type = verdict.type || this.plugin.settings?.session?.types?.[candidatePath] || fm?.type;
+          break;
+        }
+        if (verdict && !verdict.eligible && verdict.message && verdict.reason !== 'E_FILE_MISSING') {
+          skippedReasons.push(verdict.message);
+        }
+        this.index += 1;
+        continue;
+      }
+      const candidateFile = this.app.vault.getAbstractFileByPath(candidatePath);
+      if (!(candidateFile instanceof TFile)) {
+        this.index += 1;
+        continue;
+      }
+      file = candidateFile;
+      fm = this.app.metadataCache.getFileCache(candidateFile)?.frontmatter;
+      type = this.plugin.settings?.session?.types?.[candidatePath] || fm?.type;
+      break;
     }
-    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
-    const type = this.plugin.settings?.session?.types?.[path] || fm?.type;
+    if (skippedReasons.length) {
+      new Notice(skippedReasons.slice(0, 2).join('；'), 7000);
+    }
+    if (!file) {
+      shell.appendChild(this._emptyState(
+        this.mode === 'cards' ? '卡片复习完成' : '今天的学习完成',
+        '队列已走到末尾。关闭后可以回到总览查看统计。',
+      ));
+      return;
+    }
     if (type === 'card') await this._renderCard(shell, file, fm, token);
     else await this._renderTopic(shell, file, fm, token);
   }

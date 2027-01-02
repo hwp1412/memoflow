@@ -1319,8 +1319,27 @@ class MemoFlowPlugin extends BasePlugin {
     if (!session || session.date !== this._todayKey() || !Array.isArray(session.paths)) return null;
     const index = session.paths.indexOf(currentPath);
     if (index < 0) return null;
+    const skippedMessages = [];
     for (let i = index + 1; i < session.paths.length; i++) {
       const path = session.paths[i];
+      if (typeof this._resolveEligibleSessionCandidate === 'function') {
+        const verdict = this._resolveEligibleSessionCandidate(path);
+        if (verdict && verdict.eligible && verdict.file) {
+          if (skippedMessages.length) new Notice(skippedMessages.slice(0, 2).join('；'), 7000);
+          return {
+            file: verdict.file,
+            type: verdict.type || session.types?.[path] || 'source',
+            readPoint: Number(verdict.readPoint) || Number(session.readPoints?.[path]) || Number(verdict.fm?.read_point_line) || 0,
+            stableId: verdict.stableId || null,
+            effectiveDue: verdict.effectiveDue || null,
+            revision: verdict.revision ?? null,
+          };
+        }
+        if (verdict && !verdict.eligible && verdict.message && verdict.reason !== 'E_FILE_MISSING') {
+          skippedMessages.push(verdict.message);
+        }
+        continue;
+      }
       const file = this._fileByPath(path);
       if (!(file instanceof TFile)) continue;
       const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
@@ -1330,6 +1349,7 @@ class MemoFlowPlugin extends BasePlugin {
         readPoint: Number(session.readPoints?.[path]) || Number(fm?.read_point_line) || 0,
       };
     }
+    if (skippedMessages.length) new Notice(skippedMessages.slice(0, 2).join('；'), 7000);
     return null;
   }
 
@@ -1559,6 +1579,13 @@ class MemoFlowPlugin extends BasePlugin {
           if (fm.type === 'card') {
             new Notice('卡片复习由内置 FSRS 管理；请点击「复习此卡」或用「下一项」继续。');
             return;
+          }
+          if (typeof this._resolveEligibleSessionCandidate === 'function') {
+            const verdict = this._resolveEligibleSessionCandidate(file.path, { intent: 'explicit' });
+            if (verdict && !verdict.eligible) {
+              new Notice(verdict.message || '当前主题状态不可评阅。', 7000);
+              return;
+            }
           }
           const expectedRevision = Number.isInteger(fm.mf_revision) ? fm.mf_revision : null;
           const graded = await this._gradeTopic(file, fm, this._todayKey());
@@ -3144,12 +3171,30 @@ class MemoFlowPlugin extends BasePlugin {
   }
 
 
-  async buildSubsetSession(paths, { openFirst = true, label = '筛选' } = {}) {
+  async buildSubsetSession(paths, { openFirst = true, label = '筛选', intent = 'explicit' } = {}) {
     const queue = [];
     const seen = new Set();
+    const skipped = [];
     for (const path of Array.isArray(paths) ? paths : []) {
       if (!path || seen.has(path)) continue;
       seen.add(path);
+      if (typeof this._resolveEligibleSessionCandidate === 'function') {
+        const verdict = this._resolveEligibleSessionCandidate(path, { intent });
+        if (verdict && verdict.eligible && verdict.file) {
+          if (seen.has(verdict.path) && verdict.path !== path) continue;
+          seen.add(verdict.path);
+          queue.push({
+            tfile: verdict.file,
+            fm: verdict.fm,
+            stableId: verdict.stableId,
+            effectiveDue: verdict.effectiveDue,
+            revision: verdict.revision,
+          });
+        } else if (verdict && !verdict.eligible && verdict.message && verdict.reason !== 'E_FILE_MISSING') {
+          skipped.push(verdict.message);
+        }
+        continue;
+      }
       const tfile = this.app.vault.getAbstractFileByPath(path);
       if (!(tfile instanceof TFile)) continue;
       const fm = this.app.metadataCache.getFileCache(tfile)?.frontmatter;
@@ -3157,10 +3202,13 @@ class MemoFlowPlugin extends BasePlugin {
       queue.push({ tfile, fm });
     }
     if (!queue.length) {
-      new Notice('筛选结果里没有可复习的阅读项。');
+      new Notice(skipped.length ? `筛选结果均不可评阅：${skipped.slice(0, 2).join('；')}` : '筛选结果里没有可复习的阅读项。', 7000);
       return;
     }
-    await this.persistSessionSnapshot(queue);
+    if (skipped.length) {
+      new Notice(`已过滤 ${skipped.length} 项不可读/冲突笔记：${skipped.slice(0, 2).join('；')}`, 7000);
+    }
+    await this.persistSessionSnapshot(queue, { intent });
     this._markCollectionViewsStale();
     this._flushDeferredCollectionRenders();
     new Notice(`已建立「${label}」复习会话 · ${queue.length} 项`, 6000);

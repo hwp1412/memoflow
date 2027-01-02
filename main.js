@@ -2431,7 +2431,24 @@ class IncrementalReadingPlugin extends Plugin {
       }
       if (source.diagnostics.length) this.mfUs1QueueDiagnostics = source.diagnostics;
       const byPath = new Map(rows.map(row => [row.tfile.path, row]));
-      const topics = (source.queue.selected || []).map(item => byPath.get(item.path)).filter(Boolean);
+      const topics = (source.queue.selected || [])
+        .map((item, idx) => {
+          const row = byPath.get(item.path);
+          if (!row) return null;
+          return {
+            ...row,
+            stableId: item.stableId,
+            rank: item.rank ?? (idx + 1),
+            effectiveDue: item.effectiveDue ?? item.idealDue ?? null,
+            effectivePriority: item.effectivePriority ?? null,
+            createdDate: item.createdDate ?? null,
+            revision: Number.isInteger(item.revision)
+              ? item.revision
+              : (Number.isInteger(row.fm?.mf_revision) ? row.fm.mf_revision : null),
+            queueEntry: item,
+          };
+        })
+        .filter(Boolean);
       const cards = [];
       if (cardsReady) {
         const dueCardItems = await cardScheduler.listDueCards(isoToday, { rows });
@@ -2481,9 +2498,39 @@ class IncrementalReadingPlugin extends Plugin {
     return skipCurrent && active ? pool.filter(item => item.tfile.path !== active.path) : pool.slice();
   }
 
+  _resolveEligibleSessionCandidate(path, options = {}) {
+    const { resolveSessionCandidate } = require('./src/integration/session-eligibility.js');
+    const todayStr = todayDateString(this.settings);
+    const isoToday = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(todayDate(), 'YYYY-MM-DD');
+    const runtime = this._sessionRuntime && this._sessionRuntime.date === todayStr ? this._sessionRuntime : null;
+    const meta = options.meta || (runtime && runtime.byPath ? runtime.byPath.get(path) : null) || {
+      type: this.settings.session?.types?.[path] || null,
+      readPoint: this.settings.session?.readPoints?.[path] || 0,
+    };
+    const intent = options.intent || (runtime && runtime.intent) || 'daily';
+    const cardScheduler = this.getActiveCardScheduler();
+    const cardsReady = options.cardsReady !== undefined
+      ? Boolean(options.cardsReady)
+      : (this.settings.queue.mix_cards !== false && Boolean(cardScheduler && cardScheduler.isReady()));
+    return resolveSessionCandidate({
+      path,
+      meta,
+      plugin: this,
+      app: this.app,
+      todayIso: isoToday,
+      todayDisplay: todayStr,
+      intent,
+      cardsReady,
+      mode: this._mfUs1EffectiveMode(),
+      parseDateFn: value => parseDateValue(value, this.settings),
+    });
+  }
+
   // Read the dashboard's session snapshot (path list persisted as
-  // `today_session_paths`). Returns active, not-reviewed-today items in
-  // snapshot order. Null if no fresh snapshot exists.
+  // `today_session_paths`). Returns active, eligible items in snapshot order.
+  // Null if no fresh snapshot exists.
   async readSessionSnapshot() {
     const todayStr = todayDateString(this.settings);
     let paths = null;
@@ -2507,21 +2554,18 @@ class IncrementalReadingPlugin extends Plugin {
     for (const p of paths) {
       if (seen.has(p)) continue;   // drop duplicate snapshot keys
       seen.add(p);
-      const tf = this.app.vault.getAbstractFileByPath(p);
-      if (!tf) continue;
-      const f = getFm(this.app, tf);
-      if (!isActiveIR(f)) continue;
-      if (f.last_reviewed === todayStr) continue;
-      if (f.type === 'card') {
-        if (!cardsReady) continue;
-      } else if (this._mfUs1EffectiveMode() === 'unified') {
-        // Authoritative filter: the snapshot entry must still be a migrated,
-        // writable topic. Do not re-filter with the legacy next_review date.
-        const { projectTopic } = require('./src/integration/topic-projection.js');
-        const projected = projectTopic({ tfile: tf, fm: f }, { mode: this._mfUs1EffectiveMode() });
-        if (!projected.writable) continue;
-      } else if (!isDue(f, today, this.settings)) continue;
-      candidates.push({ tfile: tf, fm: f });
+      const verdict = this._resolveEligibleSessionCandidate(p, { cardsReady });
+      if (!verdict || !verdict.eligible) continue;
+      if (seen.has(verdict.path) && verdict.path !== p) continue;
+      seen.add(verdict.path);
+      candidates.push({
+        tfile: verdict.file,
+        fm: verdict.fm,
+        stableId: verdict.stableId,
+        rank: verdict.rank,
+        effectiveDue: verdict.effectiveDue,
+        revision: verdict.revision,
+      });
     }
     return filterAsyncConcurrent(candidates, async item => {
       if (item.fm.type !== 'card') return true;
@@ -2530,6 +2574,9 @@ class IncrementalReadingPlugin extends Plugin {
   }
 
   async persistSessionSnapshot(queue) {
+    const options = arguments[1] || {};
+    const intent = options.intent === 'explicit' ? 'explicit' : 'daily';
+    const todayStr = todayDateString(this.settings);
     const paths = queue.map(q => q.tfile?.path).filter(Boolean);
     const types = Object.fromEntries(queue
       .filter(item => item.tfile?.path && item.fm?.type)
@@ -2537,6 +2584,23 @@ class IncrementalReadingPlugin extends Plugin {
     const readPoints = Object.fromEntries(queue
       .filter(item => item.tfile?.path && Number(item.fm?.read_point_line) > 0)
       .map(item => [item.tfile.path, Number(item.fm.read_point_line)]));
+    const byPath = new Map();
+    queue.forEach((item, idx) => {
+      const p = item?.tfile?.path;
+      if (!p) return;
+      byPath.set(p, {
+        path: p,
+        stableId: item.stableId || item.fm?.mf_id || null,
+        rank: item.rank ?? (idx + 1),
+        effectiveDue: item.effectiveDue ?? null,
+        revision: Number.isInteger(item.revision)
+          ? item.revision
+          : (Number.isInteger(item.fm?.mf_revision) ? item.fm.mf_revision : null),
+        type: item.fm?.type || null,
+        readPoint: Number(item.fm?.read_point_line) || 0,
+      });
+    });
+    this._sessionRuntime = { date: todayStr, intent, byPath };
     this.settings.session = { date: todayDateString(this.settings), paths, types, readPoints };
     await this.saveSettings();
     const dash = this.app.vault.getAbstractFileByPath(this.dashboardPath());
@@ -2544,7 +2608,7 @@ class IncrementalReadingPlugin extends Plugin {
     try {
       await this.app.fileManager.processFrontMatter(dash, (fm) => {
         fm.today_session_paths = paths;
-        fm.today_session_date = todayDateString(this.settings);
+        fm.today_session_date = todayStr;
       });
     } catch (e) {
       console.error('[IR] persistSessionSnapshot failed', e);
@@ -2552,11 +2616,28 @@ class IncrementalReadingPlugin extends Plugin {
   }
 
   buildInterleavedQueue(pool, today) {
+    const { compareTopicsA62 } = require('./src/integration/session-eligibility.js');
+    const isoToday = typeof this._mfUs1IsoToday === 'function'
+      ? this._mfUs1IsoToday()
+      : dateCore.formatDate(today || todayDate(), 'YYYY-MM-DD');
+    const list = Array.isArray(pool) ? pool : [];
+    const topics = list.filter(item => item?.fm?.type !== 'card' && item?.type !== 'card');
+    const cards = list.filter(item => item?.fm?.type === 'card' || item?.type === 'card');
+
+    // Preserve the exact core MF-US-1 order when topics come from the unified
+    // queue; otherwise rank with the canonical SPEC A6.2 five-key comparator
+    // (never legacy next_review urgency).
+    const hasCoreOrder = topics.length > 0 && topics.every(item => item && (item.rank != null || item.queueEntry != null));
+    const orderedTopics = hasCoreOrder
+      ? topics.slice()
+      : topics.slice().sort((a, b) => compareTopicsA62(a, b, isoToday));
+
     if (this.settings.queue.mix_cards === false) {
-      return pool.filter(item => item.fm.type !== 'card').sort((a, b) => urgency(b.fm, today, this.settings) - urgency(a.fm, today, this.settings));
+      return orderedTopics;
     }
+    const { interleavePreservingOrder } = require('./src/supermemo/topic-item-ratio.js');
     const ratio = this.settings?.queue?.topic_item_ratio || '1:1';
-    return topicCore.interleaveLearningItems(pool, item => urgency(item.fm, today, this.settings), ratio);
+    return interleavePreservingOrder(orderedTopics, cards, ratio);
   }
 
   async consumeSessionItem(path, { background = false } = {}) {
@@ -2677,12 +2758,37 @@ class IncrementalReadingPlugin extends Plugin {
     }
     const activePath = this.app.workspace.getActiveFile()?.path;
     const candidates = savedQueueCandidates(session.paths, activePath, fromStart);
-    const next = candidates
-      .map(path => this.app.vault.getAbstractFileByPath(path))
-      .find(file => file instanceof TFile);
-    if (!next) { notifyUser('✨ Caught up.'); return; }
-    const nextType = session.types?.[next.path] || getFm(this.app, next)?.type;
-    const readPointLine = session.readPoints?.[next.path] || 0;
+    const skippedReasons = [];
+    let chosen = null;
+    for (const path of candidates) {
+      if (typeof this._resolveEligibleSessionCandidate === 'function') {
+        const verdict = this._resolveEligibleSessionCandidate(path);
+        if (verdict && verdict.eligible && verdict.file) {
+          chosen = verdict;
+          break;
+        }
+        if (verdict && !verdict.eligible && verdict.message && verdict.reason !== 'E_FILE_MISSING') {
+          skippedReasons.push(verdict.message);
+        }
+        continue;
+      }
+      const fallbackFile = this.app.vault.getAbstractFileByPath(path);
+      if (fallbackFile instanceof TFile) {
+        chosen = {
+          file: fallbackFile,
+          type: session.types?.[fallbackFile.path] || getFm(this.app, fallbackFile)?.type,
+          readPoint: session.readPoints?.[fallbackFile.path] || 0,
+        };
+        break;
+      }
+    }
+    if (skippedReasons.length) {
+      notifyUser(skippedReasons.slice(0, 2).join('；'), 7000);
+    }
+    if (!chosen || !chosen.file) { notifyUser('✨ Caught up.'); return; }
+    const next = chosen.file;
+    const nextType = chosen.type || session.types?.[next.path] || getFm(this.app, next)?.type;
+    const readPointLine = chosen.readPoint || session.readPoints?.[next.path] || 0;
 
     return this._openLearningFile(next, nextType, readPointLine);
   }

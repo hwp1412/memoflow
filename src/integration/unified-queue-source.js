@@ -127,11 +127,13 @@ function sourceIndex(projections) {
 // what selectDailyQueue returned.
 function withSelectedSources(queue, queuedProjections) {
   const index = sourceIndex(queuedProjections);
-  const selected = queue.selected.map(entry => {
+  const selected = queue.selected.map((entry, idx) => {
     const projection = index.get(entry.stableId);
-    if (!projection) return { ...entry };
+    if (!projection) return { ...entry, rank: entry.rank ?? (idx + 1) };
     return {
       ...entry,
+      rank: entry.rank ?? (idx + 1),
+      revision: Number.isInteger(projection.revision) ? projection.revision : null,
       path: projection.path ?? null,
       basename: projection.basename ?? basenameFromPath(projection.path),
       authority: projection.authority,
