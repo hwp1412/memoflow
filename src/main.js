@@ -2124,12 +2124,26 @@ class MemoFlowPlugin extends BasePlugin {
     if (anchorEl?.closest?.('.mf-pdf-bar') || anchorEl?.closest?.('.pdf-toolbar')) return null;
     if (contentEl && anchor && typeof contentEl.contains === 'function' && !contentEl.contains(anchor)) return null;
 
-    const pageEl = anchorEl?.closest?.('.page[data-page-number]') || null;
+    const startNode = range?.startContainer || anchor;
+    const startEl = startNode?.nodeType === 3 ? (startNode.parentElement || startNode.parentNode) : startNode;
+    const pageEl = startEl?.closest?.('.page[data-page-number]')
+      || anchorEl?.closest?.('.page[data-page-number]')
+      || null;
     const pageFromEl = Number(pageEl?.dataset?.pageNumber || pageEl?.getAttribute?.('data-page-number'));
+    const extracted = pdfTextCleanup.extractCrossPagePdfSelectionText({
+      range,
+      contentEl,
+      win: targetWin,
+      fallbackText: text,
+    });
     const page = (Number.isInteger(pageFromEl) && pageFromEl > 0)
       ? pageFromEl
-      : (pdfPage.currentPageNumber(view) || null);
-    return { text, page };
+      : (extracted.page || pdfPage.currentPageNumber(view) || null);
+    return {
+      text: extracted.text || text,
+      page,
+      crossPage: Boolean(extracted.crossPage),
+    };
   }
 
   _cachePdfSelectionFromView(view, pdfFile = view?.file) {
@@ -2141,6 +2155,7 @@ class MemoFlowPlugin extends BasePlugin {
       pdfPath: pdfFile?.path || view?.file?.path || null,
       page: live.page || pdfPage.currentPageNumber(view) || null,
       text: live.text,
+      crossPage: Boolean(live.crossPage),
       capturedAt: Date.now(),
     };
     this._lastPdfSelection = cached;
@@ -2335,7 +2350,7 @@ class MemoFlowPlugin extends BasePlugin {
         || (typeof this._activePdfPageNumber === 'function' ? this._activePdfPageNumber(resolvedSource) : null)
         || null;
       const cleanedText = pdfTextCleanup.appendPdfPageBacklink(
-        pdfTextCleanup.cleanPdfSelectionText(effective.text),
+        pdfTextCleanup.cleanPdfSelectionText(effective.text, { crossPage: Boolean(effective.crossPage) }),
         { pdfPath, page }
       );
       const created = await this.createTimestampExtract({
