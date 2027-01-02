@@ -32,7 +32,12 @@ function mercyItemState(item, entry) {
   if (!entry) return { state: ITEM_STATE.unknown, reason: 'E_TOPIC_NOT_FOUND' };
   const current = normalizeNotBefore(entry.frontmatter ? entry.frontmatter.mf_not_before : null);
   if (current === normalizeNotBefore(item.notBefore)) return { state: ITEM_STATE.applied, reason: null };
-  if (current === normalizeNotBefore(item.currentNotBefore)) return { state: ITEM_STATE.pending, reason: null };
+  if (current === normalizeNotBefore(item.currentNotBefore)) {
+    if (Number.isInteger(item.revisionBefore) && Number.isInteger(entry.revision) && entry.revision !== item.revisionBefore) {
+      return { state: ITEM_STATE.conflict, reason: 'E_REVISION_MISMATCH' };
+    }
+    return { state: ITEM_STATE.pending, reason: null };
+  }
   return { state: ITEM_STATE.conflict, reason: 'E_EXTERNAL_CHANGE' };
 }
 

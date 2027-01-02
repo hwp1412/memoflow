@@ -3545,12 +3545,21 @@ class MemoFlowPlugin extends BasePlugin {
         ? batch.revisions.filter(entry => entry && entry.topicId && Number.isInteger(entry.revision))
         : [];
       if (!revisions.length) return null;
+      const revisionByTopic = new Map(revisions.map(entry => [String(entry.topicId).toLowerCase(), entry.revision]));
       const appliedItems = batch.items.filter(item => item && item.topicId && appliedIds.has(String(item.topicId).toLowerCase()));
       let restorableCount = appliedItems.length;
       if (typeof this._mfUs1RowByTopicId === 'function' && typeof this._mfUs1NotBeforeOf === 'function') {
         restorableCount = appliedItems.filter(item => {
           const row = this._mfUs1RowByTopicId(item.topicId);
-          return Boolean(row && this._mfUs1NotBeforeOf(row) === item.notBefore);
+          if (!row) return false;
+          if (this._mfUs1NotBeforeOf(row) !== item.notBefore) return false;
+          const expectedRev = revisionByTopic.get(String(item.topicId).toLowerCase());
+          const rawRev = row.fm && row.fm.mf_revision;
+          if (Number.isInteger(expectedRev) && rawRev != null) {
+            const actualRev = Number.isInteger(rawRev) ? rawRev : Number(rawRev);
+            if (Number.isFinite(actualRev) && actualRev !== expectedRev) return false;
+          }
+          return true;
         }).length;
       }
       if (!restorableCount) return null;
@@ -3618,10 +3627,15 @@ class MemoFlowPlugin extends BasePlugin {
       overdueCount: overdue.length,
       latestMercyBatch,
       buildPreview: days => this.previewOverloadMercy(days),
-      onChoose: async days => {
-        const res = await this.spreadOverdue(overdue, days);
-        this._scheduleStatusBarRefresh?.(0);
-        return res;
+      onChoose: async (days, preview = null) => {
+        this._pendingOverloadPreview = preview || null;
+        try {
+          const res = await this.spreadOverdue(overdue, days);
+          this._scheduleStatusBarRefresh?.(0);
+          return res;
+        } finally {
+          this._pendingOverloadPreview = null;
+        }
       },
       onUndo: () => this.undoLastMercy(),
     }).open();

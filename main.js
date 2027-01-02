@@ -3097,7 +3097,7 @@ class IncrementalReadingPlugin extends Plugin {
     return value == null || value === 'null' || value === '' ? null : String(value);
   }
 
-  async mercyUnified({ windowDays = null } = {}) {
+  async mercyUnified({ windowDays = null, preview: suppliedPreview = null, confirmation: suppliedConfirmation = null } = {}) {
     if (this.mfUs1Suspended) { notifyUser('Unified 授权已撤销；Mercy 写入被拒绝。', 12000); return { status: 'blocked', reason: 'E_UNIFIED_NOT_AUTHORIZED' }; }
     this._mfUs1RefreshRows();
     const { buildMercyPreview, confirmMercyPreview, applyMercyHost, describeMercyOutcome } = require('./src/integration/mercy-host.js');
@@ -3106,66 +3106,108 @@ class IncrementalReadingPlugin extends Plugin {
       notifyUser('MF-US-1 Mercy 尚未初始化（缺少受保护写入或批次存储）。', 9000);
       return null;
     }
-    const chosenWindow = windowDays || await pickFromList(this.app, ['3 days', '7 days', '14 days', '30 days'], [3, 7, 14, 30], 'Mercy window');
+    const chosenWindow = windowDays || (suppliedPreview && suppliedPreview.windowDays) || await pickFromList(this.app, ['3 days', '7 days', '14 days', '30 days'], [3, 7, 14, 30], 'Mercy window');
     if (!chosenWindow) return null;
     const today = this._mfUs1IsoTodayFrom(this._todayKey());
-    const rows = this.getIRRows();
-    const projections = rows.map(row => projectTopic(row, { mode: this._mfUs1EffectiveMode() }));
-    const topics = projections
-      .filter(item => item.writable && item.status === 'active' && item.effectiveDue && item.effectiveDue <= today)
-      .map(toQueueTopic);
-    if (!topics.length) { notifyUser('没有可摊平的逾期主题。'); return null; }
 
-    let preview;
-    try {
-      const budgetMinutes = (this.settings.queueConfig && this.settings.queueConfig.dailyBudgetMinutes)
-        || this.settings.queueBudgetMinutes
-        || 30;
-      preview = buildMercyPreview({ topics, today, windowDays: chosenWindow, budgetPerDay: budgetMinutes, config: this.settings.queueConfig || undefined });
-    } catch (error) {
-      notifyUser(`Mercy 预览失败：${error.message || error.code || '未知错误'}`, 9000);
-      return null;
+    let preview = suppliedPreview || null;
+    if (!preview && this._pendingOverloadPreview
+      && Number(this._pendingOverloadPreview.windowDays) === Number(chosenWindow)
+      && this._pendingOverloadPreview.today === today) {
+      preview = this._pendingOverloadPreview;
+      this._pendingOverloadPreview = null;
+    }
+
+    if (!preview) {
+      const rows = this.getIRRows();
+      const projections = rows.map(row => projectTopic(row, { mode: this._mfUs1EffectiveMode() }));
+      const topics = projections
+        .filter(item => item.writable && item.status === 'active' && item.effectiveDue && item.effectiveDue <= today)
+        .map(toQueueTopic);
+      if (!topics.length) { notifyUser('没有可摊平的逾期主题。'); return null; }
+
+      try {
+        const budgetMinutes = (this.settings.queueConfig && this.settings.queueConfig.dailyBudgetMinutes)
+          || this.settings.queueBudgetMinutes
+          || 30;
+        preview = buildMercyPreview({ topics, today, windowDays: chosenWindow, budgetPerDay: budgetMinutes, config: this.settings.queueConfig || undefined });
+      } catch (error) {
+        notifyUser(`Mercy 预览失败：${error.message || error.code || '未知错误'}`, 9000);
+        return null;
+      }
     }
     if (!preview.items || !preview.items.length) { notifyUser('Mercy 预览没有需要调整的主题。'); return null; }
+
+    // Never blindly retry an unfinished/uncertain batch with the same batchId:
+    // run read-only reconciliation first.
+    if (typeof this.mfUs1BatchStore.getBatch === 'function') {
+      const existing = await this.mfUs1BatchStore.getBatch(preview.batchId);
+      if (existing && (existing.status === 'prepared' || existing.status === 'uncertain' || existing.status === 'requires-manual-recovery'
+        || (Array.isArray(existing.results) && existing.results.some(r => r && r.status === 'uncertain')))) {
+        let reconciled = null;
+        if (this.mfUs1HostStorage) {
+          const { reconcileBatches } = require('./src/integration/batch-recovery.js');
+          reconciled = await reconcileBatches({
+            store: this.mfUs1BatchStore,
+            storage: this.mfUs1HostStorage,
+            batches: [existing],
+          });
+        }
+        notifyUser('检测到该 Mercy 批次存在未确认写入结果，已完成只读对账；未直接整批重试，请重新预览后确认。', 14000);
+        return {
+          status: 'uncertain',
+          reason: 'E_BATCH_RECONCILE_REQUIRED',
+          batchId: preview.batchId,
+          reconciled,
+        };
+      }
+    }
+
     const overloadDays = preview.summary && Number.isFinite(preview.summary.overloadedSlotCount) ? preview.summary.overloadedSlotCount : 0;
     const totalMins = preview.summary && Number.isFinite(preview.summary.totalPlannedMinutes) ? preview.summary.totalPlannedMinutes : 0;
     const highest = preview.summary && preview.summary.highestPriorityDelayed;
     const highestText = highest ? `；最高优先级被延期：P${highest.priority}（${highest.from} → ${highest.to}）` : '';
-    const ok = await confirmDialog(this.app, 'Mercy 预览',
+    const ok = suppliedConfirmation ? true : await confirmDialog(this.app, 'Mercy 预览',
       `${preview.items.length} 个逾期主题将在未来 ${chosenWindow} 天内摊平（预计共 ${totalMins} 分钟，超载 ${overloadDays} 天${highestText}；仅修改最早可见日，不改真实间隔）。确认执行？`);
     if (!ok) return null;
-    const confirmation = confirmMercyPreview(preview);
+    const confirmation = suppliedConfirmation || confirmMercyPreview(preview);
 
-    const appliedRevisions = new Map();
+    const appliedEvidence = new Map();
     const outcome = await applyMercyHost({
       preview,
       confirmation,
       today,
       applyItem: async item => {
-        const row = this._mfUs1RowByTopicId(item.topicId);
-        if (!row) return { status: 'conflict', reason: 'E_TOPIC_NOT_FOUND' };
-        const current = this._mfUs1NotBeforeOf(row);
-        if (current !== (item.currentNotBefore ?? null)) return { status: 'conflict', reason: 'E_INPUT_CHANGED' };
         const written = await this.mfUs1AdminWriter.write({
           topicId: item.topicId,
           updates: { mf_not_before: item.notBefore },
           expectedNotBefore: item.currentNotBefore ?? null,
+          expectedRevision: Number.isInteger(item.revisionBefore) ? item.revisionBefore : null,
+          expectedStatus: item.status ?? 'active',
+          expectedIdealDue: item.idealDue !== undefined ? item.idealDue : undefined,
+          expectedPriority: item.priority !== undefined ? item.priority : undefined,
+          expectedEstimatedMinutes: item.estimatedMinutes !== undefined ? item.estimatedMinutes : undefined,
+          forbidMoveEarlier: true,
         });
         if (written.status === 'applied' && Number.isInteger(written.revision)) {
-          appliedRevisions.set(String(item.topicId).toLowerCase(), written.revision);
+          appliedEvidence.set(String(item.topicId).toLowerCase(), {
+            topicId: item.topicId,
+            revision: written.revision,
+            afterHash: written.afterHash || null,
+          });
         }
         return written;
       },
       store: { save: record => this.mfUs1BatchStore.saveBatch({ kind: 'MERCY', ...record }) },
     });
-    if (appliedRevisions.size) {
-      // Persist the revisions this batch actually produced: Undo must CAS on
-      // them so an external scheduler write is a conflict, not a silent undo.
+    if (appliedEvidence.size) {
+      // Persist the revisions (and hashes) this batch actually produced: Undo
+      // must CAS on them so an external write is a conflict, not a silent undo.
       const record = await this.mfUs1BatchStore.getBatch(outcome.batchId);
       if (record) {
         const saved = await this.mfUs1BatchStore.saveBatch({
           ...record,
-          revisions: [...appliedRevisions.entries()].map(([topicId, revision]) => ({ topicId, revision })),
+          revisions: [...appliedEvidence.values()],
         });
         outcome.revisionEvidencePersisted = Boolean(saved && saved.ok);
         if (!saved || !saved.ok) {
@@ -3174,7 +3216,10 @@ class IncrementalReadingPlugin extends Plugin {
       }
     }
     const report = describeMercyOutcome(outcome);
-    notifyUser(report.message, report.nonAtomic ? 14000 : 7000);
+    const conflictHint = outcome.counts && outcome.counts.conflict > 0
+      ? ' 部分主题在预览后已变动并被跳过，请重建预览。'
+      : '';
+    notifyUser(report.message + conflictHint, (report.nonAtomic || conflictHint) ? 14000 : 7000);
     return outcome;
   }
 
@@ -3869,18 +3914,28 @@ class IncrementalReadingPlugin extends Plugin {
   async mercyUndoLast() {
     this._mfUs1RefreshRows();
     const { confirmMercyPreview, undoMercyHost, describeMercyOutcome } = require('./src/integration/mercy-host.js');
-    if (!this.mfUs1AdminWriter || !this.mfUs1BatchStore) { notifyUser('MF-US-1 Mercy 尚未初始化。', 9000); return null; }
+    if (!this.mfUs1BatchStore) { notifyUser('MF-US-1 Mercy 尚未初始化。', 9000); return null; }
     const batch = await this.mfUs1BatchStore.latestBatch('MERCY');
     if (!batch || !Array.isArray(batch.results)) { notifyUser('没有可撤销的 Mercy 批次记录。'); return null; }
-    const revisionByTopic = new Map((Array.isArray(batch.revisions) ? batch.revisions : [])
+    const evidenceByTopic = new Map((Array.isArray(batch.revisions) ? batch.revisions : [])
       .filter(entry => entry && entry.topicId && Number.isInteger(entry.revision))
-      .map(entry => [String(entry.topicId).toLowerCase(), entry.revision]));
-    if (!revisionByTopic.size) {
+      .map(entry => [String(entry.topicId).toLowerCase(), entry]));
+    if (!evidenceByTopic.size) {
       notifyUser('该批次缺少写入 Revision 证据，无法安全撤销。', 10000);
       return { status: 'blocked', reason: 'E_UNDO_EVIDENCE_MISSING' };
     }
     const ok = await confirmDialog(this.app, '撤销上次 Mercy', `恢复 ${batch.results.filter(r => r.status === 'applied').length} 个主题的原最早可见日？`);
     if (!ok) return null;
+
+    // Auto-postpone batches share the batch store & protected undo contract
+    // through supermemo-wiring (which preserves mf_revision = revisionBefore).
+    if (batch.sourceKind === 'auto-postpone' && this._superMemoVaultWriter && typeof this._superMemoVaultWriter.undoMercyBatch === 'function') {
+      const outcome = await this._superMemoVaultWriter.undoMercyBatch({ batchId: batch.batchId });
+      notifyUser(outcome.message || '已执行撤销操作。', outcome.nonAtomic ? 14000 : 7000);
+      return outcome;
+    }
+
+    if (!this.mfUs1AdminWriter) { notifyUser('MF-US-1 Mercy 尚未初始化。', 9000); return null; }
     let confirmation;
     try {
       confirmation = confirmMercyPreview({
@@ -3898,17 +3953,18 @@ class IncrementalReadingPlugin extends Plugin {
       batch,
       confirmation,
       undoItem: async item => {
-        const row = this._mfUs1RowByTopicId(item.topicId);
-        if (!row) return { status: 'conflict', reason: 'E_TOPIC_NOT_FOUND' };
-        const current = this._mfUs1NotBeforeOf(row);
-        const expectedRevision = revisionByTopic.get(String(item.topicId).toLowerCase());
-        if (expectedRevision == null) return { status: 'conflict', reason: 'E_UNDO_EVIDENCE_MISSING' };
-        if (current !== item.notBefore) return { status: 'conflict', reason: 'E_TOPIC_CHANGED_SINCE_APPLY' };
+        const ev = evidenceByTopic.get(String(item.topicId).toLowerCase());
+        if (!ev) return { status: 'conflict', reason: 'E_UNDO_EVIDENCE_MISSING' };
         return this.mfUs1AdminWriter.write({
           topicId: item.topicId,
           updates: { mf_not_before: item.currentNotBefore ?? null },
           expectedNotBefore: item.notBefore,
-          expectedRevision,
+          expectedRevision: ev.revision,
+          expectedStatus: item.status ?? 'active',
+          expectedIdealDue: item.idealDue !== undefined ? item.idealDue : undefined,
+          expectedPriority: item.priority !== undefined ? item.priority : undefined,
+          expectedEstimatedMinutes: item.estimatedMinutes !== undefined ? item.estimatedMinutes : undefined,
+          expectedHash: ev.afterHash || null,
         });
       },
     });

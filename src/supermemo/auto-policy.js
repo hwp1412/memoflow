@@ -401,7 +401,9 @@ function planAutoPostpone(
     const patch = changed ? { mf_not_before: newNotBefore } : {};
     postponedItems.push({
       stableId: entry.stableId,
+      topicId: entry.stableId,
       type: entry.type,
+      status: topic.status || 'active',
       priority: entry.priority,
       idealDue,
       notBeforeBefore: oldNotBefore,
@@ -414,6 +416,16 @@ function planAutoPostpone(
       revisionAfter: changed ? revisionBefore + 1 : revisionBefore,
       changed,
       overloaded: picked.overloaded,
+      snapshot: {
+        topicId: entry.stableId,
+        type: entry.type,
+        status: topic.status || 'active',
+        revisionBefore,
+        idealDue,
+        notBeforeBefore: oldNotBefore,
+        priority: entry.priority,
+        estimatedMinutes: entry.estimatedMinutes,
+      },
       // Strict A7 invariant: ONLY mf_not_before may be written!
       patch,
       preserved: {
@@ -453,7 +465,12 @@ function planAutoPostpone(
     windowDays,
     items: postponedItems.map(i => ({
       stableId: i.stableId,
+      status: i.status,
+      idealDue: i.idealDue,
+      notBeforeBefore: i.notBeforeBefore,
       notBeforeAfter: i.notBeforeAfter,
+      priority: i.priority,
+      estimatedMinutes: i.estimatedMinutes,
       revisionBefore: i.revisionBefore,
     })),
   });

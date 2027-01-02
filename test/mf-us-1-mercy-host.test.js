@@ -109,8 +109,12 @@ test('preview is deterministic, read-only and only carries real allocations', ()
   assert.equal(first.summary.assignedCount, first.items.length);
   assert.equal(first.summary.itemCount, first.items.length);
 
+  const EXPECTED_KEYS = [
+    'basename', 'currentNotBefore', 'estimatedMinutes', 'idealDue',
+    'notBefore', 'path', 'priority', 'revisionBefore', 'status', 'topicId',
+  ];
   for (const item of first.items) {
-    assert.deepEqual(itemKeys(item), ['basename', 'currentNotBefore', 'notBefore', 'path', 'topicId']);
+    assert.deepEqual(itemKeys(item), EXPECTED_KEYS);
     assert.notEqual(item.notBefore, item.currentNotBefore, 'only changed allocations are confirmed');
     assert.ok(item.path && item.basename);
   }
@@ -167,6 +171,21 @@ test('a tampered item set, digest, day or plan is rejected before any item runs'
     () => applyMercyHost({ preview: tamperedPlan, confirmation, today: TODAY, applyItem }),
     'E_MERCY_PLAN_INVALID',
   );
+
+  for (const [field, value] of [
+    ['revisionBefore', 99],
+    ['idealDue', '2026-10-01'],
+    ['priority', 1],
+    ['estimatedMinutes', 60],
+    ['status', 'done'],
+  ]) {
+    const tamperedSnap = JSON.parse(JSON.stringify(preview));
+    tamperedSnap.items[0][field] = value;
+    await expectCodeRejects(
+      () => applyMercyHost({ preview: tamperedSnap, confirmation, today: TODAY, applyItem }),
+      'E_PREVIEW_INTEGRITY',
+    );
+  }
 
   assert.equal(calls, 0, 'a rejected preview must never reach applyItem');
 });
@@ -255,10 +274,13 @@ test('a non-durable intent blocks every write', async () => {
       store.saves[0].items.map(item => item.topicId).sort(),
       preview.items.map(item => item.topicId).sort(),
     );
-    // The persisted intent is a pure mf_not_before intent: no scheduling field
-    // other than not_before is carried into the write path.
+    // The persisted intent carries the 5 core fields + 5 snapshot fields only:
+    // learning fields (interval, A-Factor, review_count) remain structurally absent.
     for (const item of store.saves[0].items) {
-      assert.deepEqual(itemKeys(item), ['basename', 'currentNotBefore', 'notBefore', 'path', 'topicId']);
+      assert.deepEqual(itemKeys(item), [
+        'basename', 'currentNotBefore', 'estimatedMinutes', 'idealDue',
+        'notBefore', 'path', 'priority', 'revisionBefore', 'status', 'topicId',
+      ]);
     }
     assert.equal(outcome.items.length, preview.items.length);
     const report = describeMercyOutcome(outcome);
@@ -410,7 +432,10 @@ test('undo restores only recorded applied items and a conflict writes nothing', 
 
   assert.deepEqual(undoCalls.map(item => item.topicId), [uuid(1), uuid(3)], 'a conflicted item is not undone');
   for (const item of undoCalls) {
-    assert.deepEqual(itemKeys(item), ['basename', 'currentNotBefore', 'notBefore', 'path', 'topicId']);
+    assert.deepEqual(itemKeys(item), [
+      'basename', 'currentNotBefore', 'estimatedMinutes', 'idealDue',
+      'notBefore', 'path', 'priority', 'revisionBefore', 'status', 'topicId',
+    ]);
     assert.equal('interval' in item, false);
     assert.equal('a_factor' in item, false);
     assert.equal('review_count' in item, false);
@@ -526,4 +551,43 @@ test('a failed final persist downgrades the batch to uncertain, never applied', 
     assert.equal(report.nonAtomic, true);
     assert.match(report.message, /未能持久化/);
   }
+});
+
+test('legacy 5-field persisted Mercy batch still verifies its original digest for undo', async () => {
+  const { sha256Hex, stableStringify } = require('../src/scheduling/migration-hash.js');
+  const legacyItems = [{
+    topicId: uuid(1),
+    path: 'Sources/T1.md',
+    basename: 'T1',
+    notBefore: '2026-11-26',
+    currentNotBefore: null,
+  }];
+  const legacyDigest = sha256Hex(stableStringify({
+    kind: 'MERCY',
+    batchId: 'legacy-mercy-1',
+    today: TODAY,
+    windowDays: 3,
+    items: legacyItems,
+  }));
+  const confirmation = confirmMercyPreview({
+    batchId: 'legacy-mercy-1',
+    previewDigest: legacyDigest,
+    today: TODAY,
+    windowDays: 3,
+    items: legacyItems,
+  });
+  const outcome = await undoMercyHost({
+    batch: {
+      batchId: 'legacy-mercy-1',
+      previewDigest: legacyDigest,
+      today: TODAY,
+      windowDays: 3,
+      items: legacyItems,
+      results: [{ topicId: uuid(1), status: 'applied' }],
+    },
+    confirmation,
+    undoItem: async () => ({ status: 'applied' }),
+  });
+  assert.equal(outcome.status, 'applied');
+  assert.equal(outcome.restoredCount, 1);
 });
